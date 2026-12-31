@@ -52,7 +52,7 @@ fuzz: tests/fuzz_test.c src/shaawi_embed.c include/shaawi_embed.h src/ir_backend
 
 wasm:
 	mkdir -p web
-	emcc -O2 -Iinclude src/shaawi_embed.c src/ir_backend.c src/ir.c src/ast_frontend.c src/vm.c -sEXPORTED_FUNCTIONS='["_shaawi_eval_js","_shaawi_eval_memory","_malloc","_free"]' -sEXPORTED_RUNTIME_METHODS='["UTF8ToString","stringToUTF8","lengthBytesUTF8"]' -sALLOW_MEMORY_GROWTH=1 -sMODULARIZE=1 -sEXPORT_NAME='ShaawiModule' -o web/shaawi.js -lm
+	emcc -O2 -Iinclude src/shaawi_embed.c src/ir_backend.c src/ir.c src/ast_frontend.c src/vm.c -sEXPORTED_FUNCTIONS='["_shaawi_eval_js","_shaawi_eval_memory","_malloc","_free"]' -sEXPORTED_RUNTIME_METHODS='["UTF8ToString","stringToUTF8","lengthBytesUTF8"]' -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=5MB -sMODULARIZE=1 -sEXPORT_NAME='ShaawiModule' -o web/shaawi.js -lm
 
 conformance: shaawi
 	node tests/editor-conformance.js
