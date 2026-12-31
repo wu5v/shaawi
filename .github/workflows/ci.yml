@@ -1,0 +1,80 @@
+name: Shaawi CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  test-unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test (strict C11)
+        run: |
+          make clean
+          make
+          make test
+      - name: Fuzz test (ASan + UBSan)
+        if: matrix.os == 'ubuntu-latest'
+        run: make fuzz
+      - name: Relocated standalone binary check
+        run: |
+          cp ./shaawi /tmp/shaawi_moved_ci
+          (cd / && /tmp/shaawi_moved_ci compile "${{ github.workspace }}/examples/v2/users-json.shw" -o /tmp/users_ci_bin && /tmp/users_ci_bin > /tmp/users_ci.out)
+          rm -f /tmp/shaawi_moved_ci /tmp/users_ci_bin /tmp/users_ci.out /tmp/shaawi_users_demo.json
+
+  test-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc make
+      - name: Build and test
+        run: |
+          make clean
+          make
+          make test
+
+  build-wasm:
+    runs-on: ubuntu-latest
+    needs: [ test-unix ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: Build Shaawi WebAssembly module
+        run: |
+          make wasm
+          ls -lh web/shaawi.js web/shaawi.wasm web/index.html
+      - name: Upload GitHub Pages artifact
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+  deploy-pages:
+    runs-on: ubuntu-latest
+    needs: [ build-wasm ]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

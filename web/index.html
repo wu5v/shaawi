@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>شاوي كود — WASM</title>
+  <style>
+    :root {
+      --bg: #0e1116;
+      --panel: #161b22;
+      --border: #2a3240;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #2ea043;
+      --accent-hover: #3fb950;
+      --danger: #f85149;
+      --warn: #d29922;
+      --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-ui);
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+    }
+    .badge {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ready { color: #3fb950; border-color: #2ea04366; background: #2ea0431a; }
+    .badge.error { color: var(--danger); border-color: #f8514966; background: #f851491a; }
+    .badge.loading { color: var(--warn); border-color: #d2992266; background: #d299221a; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    select, button {
+      font-family: var(--font-ui);
+      font-size: 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+    button.run {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      padding: 8px 18px;
+    }
+    button.run:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      padding: 12px 16px 16px;
+    }
+    @media (min-width: 820px) {
+      main { grid-template-columns: 1.25fr 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-height: 260px;
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    textarea {
+      flex: 1;
+      width: 100%;
+      border: 0;
+      outline: 0;
+      resize: none;
+      background: transparent;
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 15px;
+      line-height: 1.6;
+      padding: 12px;
+      min-height: 280px;
+    }
+    pre {
+      flex: 1;
+      margin: 0;
+      padding: 12px;
+      font-family: var(--font-mono);
+      font-size: 14px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-y: auto;
+    }
+    pre.err { color: var(--danger); }
+    .hint {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 0 16px 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>شاوي كود</span>
+      <span class="badge loading" id="statusBadge">جاري تحميل محرك WASM...</span>
+    </div>
+    <span style="font-size:12px;color:var(--muted)">محرك C11 / SWBC 1.1 موحد</span>
+  </header>
+
+  <div class="toolbar">
+    <button class="run" id="runBtn" disabled>▶ تشغيل</button>
+    <select id="presetSelect" aria-label="أمثلة جاهزة">
+      <option value="hello">مثال: مرحباً بك</option>
+      <option value="struct">مثال: السجلات (سجل)</option>
+      <option value="json">مثال: JSON</option>
+      <option value="try">مثال: جرب / امسك</option>
+      <option value="math">مثال: نصوص ورياضيات</option>
+    </select>
+    <button id="clearBtn">مسح المخرجات</button>
+  </div>
+
+  <main>
+    <section class="card">
+      <div class="card-head">
+        <span>الكود (<code>.shw</code>)</span>
+        <span id="shortcutHint">Ctrl/Cmd + Enter للتشغيل</span>
+      </div>
+      <textarea id="codeInput" spellcheck="false" autocapitalize="off" autocomplete="off" dir="rtl"></textarea>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span>المخرجات</span>
+        <span id="timingLabel"></span>
+      </div>
+      <pre id="outputBox">اضغط "تشغيل" بعد تحميل المحرك.</pre>
+    </section>
+  </main>
+
+  <div class="hint">
+    يعمل هذا المحرر مباشرة على مترجم شاوي المكتوب بـ C11 بعد ترجمته إلى WebAssembly (`shaawi.wasm`) — بدون مفسّر JavaScript منفصل.
+  </div>
+
+  <script src="shaawi.js"></script>
+  <script>
+    const PRESETS = {
+      hello: `متغير اسم = "حسين"
+اطبع "مرحباً يا " + اسم
+اطبع 7 / 2`,
+      struct: `سجل مستخدم اسم, عمر
+متغير م = مستخدم "علي", 25
+اطبع م.اسم
+اطبع م.عمر`,
+      json: `متغير نص_بيانات = '{"اسم":"شاوي","إصدار":1,"شغال":true}'
+متغير بيانات = فك_json نص_بيانات
+اطبع بيانات["اسم"]
+اطبع نص_json بيانات`,
+      try: `جرب
+    اطبع "قبل الخطأ"
+    ارمي "تعذر إكمال العملية"
+امسك سبب
+    اطبع "تم الإمساك: " + سبب
+نهاية`,
+      math: `اطبع جذر 81
+اطبع قوة 2, 10
+اطبع تقريب 3.7
+اطبع قص "   مرحباً   "
+اطبع استبدال "هلا شاوي", "هلا", "أهلاً"`
+    };
+
+    const statusBadge = document.getElementById("statusBadge");
+    const runBtn = document.getElementById("runBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const presetSelect = document.getElementById("presetSelect");
+    const codeInput = document.getElementById("codeInput");
+    const outputBox = document.getElementById("outputBox");
+    const timingLabel = document.getElementById("timingLabel");
+
+    let shaawiMod = null;
+
+    codeInput.value = PRESETS.hello;
+
+    presetSelect.addEventListener("change", () => {
+      const key = presetSelect.value;
+      if (PRESETS[key]) codeInput.value = PRESETS[key];
+    });
+
+    clearBtn.addEventListener("click", () => {
+      outputBox.textContent = "";
+      outputBox.classList.remove("err");
+      timingLabel.textContent = "";
+    });
+
+    function runCode() {
+      if (!shaawiMod) return;
+      const src = codeInput.value;
+      const outCap = 65536;
+      const errCap = 4096;
+      const srcBytes = shaawiMod.lengthBytesUTF8(src) + 1;
+      const srcPtr = shaawiMod._malloc(srcBytes);
+      const outPtr = shaawiMod._malloc(outCap);
+      const errPtr = shaawiMod._malloc(errCap);
+
+      const t0 = performance.now();
+      let rc = 1;
+      let outText = "";
+      let errText = "";
+      try {
+        shaawiMod.stringToUTF8(src, srcPtr, srcBytes);
+        rc = shaawiMod._shaawi_eval_js(srcPtr, 1000000, outPtr, outCap, errPtr, errCap);
+        outText = shaawiMod.UTF8ToString(outPtr);
+        errText = shaawiMod.UTF8ToString(errPtr);
+      } finally {
+        shaawiMod._free(srcPtr);
+        shaawiMod._free(outPtr);
+        shaawiMod._free(errPtr);
+      }
+      const ms = (performance.now() - t0).toFixed(1);
+      timingLabel.textContent = ms + " مللي ثانية";
+
+      if (rc === 0) {
+        outputBox.classList.remove("err");
+        outputBox.textContent = outText || "(لا توجد مخرجات)";
+      } else {
+        outputBox.classList.add("err");
+        outputBox.textContent = (outText ? outText + "\n" : "") + "خطأ: " + (errText || "فشل التنفيذ");
+      }
+    }
+
+    runBtn.addEventListener("click", runCode);
+    codeInput.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        runCode();
+      }
+    });
+
+    if (typeof ShaawiModule !== "function") {
+      statusBadge.className = "badge error";
+      statusBadge.textContent = "shaawi.js غير مبني بعد";
+      outputBox.classList.add("err");
+      outputBox.textContent = "ملف shaawi.js / shaawi.wasm غير موجود بجانب الصفحة. ارفع المشروع إلى GitHub عشان يبنيه GitHub Actions تلقائياً، أو نفّذ make wasm محلياً بأداة Emscripten.";
+    } else {
+      ShaawiModule()
+        .then((mod) => {
+          shaawiMod = mod;
+          statusBadge.className = "badge ready";
+          statusBadge.textContent = "جاهز (WASM)";
+          runBtn.disabled = false;
+          outputBox.classList.remove("err");
+          outputBox.textContent = "المحرك الموحد جاهز. اضغط "تشغيل" لتجربة الكود.";
+        })
+        .catch((err) => {
+          statusBadge.className = "badge error";
+          statusBadge.textContent = "فشل تحميل WASM";
+          outputBox.classList.add("err");
+          outputBox.textContent = "تعذر تحميل shaawi.wasm: " + err;
+        });
+    }
+  </script>
+</body>
+</html>
