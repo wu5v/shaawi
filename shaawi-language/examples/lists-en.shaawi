@@ -1,4 +1,0 @@
-var grid = [[1, 2], [3, 4]]
-print(grid[1][2])
-grid[2][1] = 8
-print(grid)
