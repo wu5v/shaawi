@@ -55,7 +55,13 @@ typedef enum {
     SW_AST_OP_LESS_EQUAL,
     SW_AST_OP_GREATER_EQUAL,
     SW_AST_OP_AND,
-    SW_AST_OP_OR
+    SW_AST_OP_OR,
+    SW_AST_OP_BAND,
+    SW_AST_OP_BOR,
+    SW_AST_OP_BXOR,
+    SW_AST_OP_SHL,
+    SW_AST_OP_SHR,
+    SW_AST_OP_BNOT
 } SwAstOperator;
 
 typedef struct SwAstExpr SwAstExpr;

@@ -68,3 +68,13 @@ make test
 - `05-AST-FRONTEND-STATUS.md`: حالة الواجهة الأمامية والـ IR الحالية.
 - `06-IR-C-BACKEND-DESIGN.md`: تصميم الخطوة التالية (مولّد C من `SwIrModule`).
 - `DECISIONS.md`: سجل القرارات المعتمدة والمؤجلة.
+
+## التحديثات الجديدة (REPL، الشبكات، GC، FFI، وأدوات المطورين)
+
+تم توثيق جميع الإضافات الجديدة بالتفصيل في [`docs/WHATS_NEW.md`](docs/WHATS_NEW.md)، وتشمل:
+- جلسة **REPL** تفاعلية عبر `./shaawi` أو `./shaawi repl`.
+- العمليات البتّية: `& | ^ << >> ~`.
+- جامع قمامة **Mark-and-Sweep GC** في مسار C11 (مع `SHAAWI_MEM_TRACE=1` للتشخيص).
+- صرامة السجلات (`سجل` بدون حقول مكررة وحماية `__type__`) وصيغة استدعاء التوابع `obj.fn(...)` (`UFCS`).
+- دوال `OP_SYS 17..36`: نظام الملفات والبيئة (`exists`, `remove_file`, `mkdir`, `list_dir`, `env`, `exec`)، مقابس **TCP** (`tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close`, `tcp_listen`, `tcp_accept`)، التوقيت (`sleep_ms`, `time_ms`, `tcp_set_timeout`)، وجسر **C / FFI** (`dl_open`, `dl_close`, `ffi_call_num`, `ffi_call_int`, `ffi_call_str`).
+- أدوات المطورين في `tools/`: منسّق الشيفرة `tools/shaawi-fmt.py` وإضافة VS Code في `tools/vscode-shaawi/`.

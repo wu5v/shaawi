@@ -100,9 +100,12 @@ int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *err
         fprintf(fp, "    SwVal *st = sw_vstack + sw_base;\n");
         fprintf(fp, "    size_t sp = 0u;\n");
         fprintf(fp, "    for (size_t k = 0u; k < %uu; k++) locals[k] = sw_null();\n", lcount);
+        fprintf(fp, "    SwGcFrame sw_gcf = { sw_gc_frames, locals, %uu, st, &sp };\n", lcount);
+        fprintf(fp, "    sw_gc_frames = &sw_gcf;\n");
         for (uint32_t a = 0; a < fn->arity; a++) {
             fprintf(fp, "    locals[%u] = p%u;\n", a, a);
         }
+        fputs("    sw_gc_safepoint();\n", fp);
 
         for (size_t i = 0; i < fn->code_count; i++) {
             const SwIrInstr *ins = &fn->code[i];
@@ -149,6 +152,24 @@ int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *err
                 case IR_MOD:
                     fputs("    { SwVal b = st[--sp]; SwVal a = st[--sp]; st[sp++] = sw_mod(a, b); }\n", fp);
                     break;
+                case IR_BAND:
+                    fputs("    { SwVal b = st[--sp]; SwVal a = st[--sp]; st[sp++] = sw_band(a, b); }\n", fp);
+                    break;
+                case IR_BOR:
+                    fputs("    { SwVal b = st[--sp]; SwVal a = st[--sp]; st[sp++] = sw_bor(a, b); }\n", fp);
+                    break;
+                case IR_BXOR:
+                    fputs("    { SwVal b = st[--sp]; SwVal a = st[--sp]; st[sp++] = sw_bxor(a, b); }\n", fp);
+                    break;
+                case IR_SHL:
+                    fputs("    { SwVal b = st[--sp]; SwVal a = st[--sp]; st[sp++] = sw_shl(a, b); }\n", fp);
+                    break;
+                case IR_SHR:
+                    fputs("    { SwVal b = st[--sp]; SwVal a = st[--sp]; st[sp++] = sw_shr(a, b); }\n", fp);
+                    break;
+                case IR_BNOT:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_bnot(a); }\n", fp);
+                    break;
                 case IR_NEG:
                     fputs("    { SwVal a = st[--sp]; st[sp++] = sw_neg(a); }\n", fp);
                     break;
@@ -174,6 +195,7 @@ int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *err
                     fputs("    { SwVal b = st[--sp]; SwVal a = st[--sp]; st[sp++] = sw_bool(sw_cmp_raw(a, b) >= 0); }\n", fp);
                     break;
                 case IR_JMP:
+                    if (ins->arg1 <= i) fputs("    sw_gc_safepoint();\n", fp);
                     fprintf(fp, "    goto L_%u;\n", ins->arg1);
                     break;
                 case IR_JZ:
@@ -227,10 +249,10 @@ int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *err
                     fputs("); sw_vsp = sw_base + sp + 1u; sp++; }\n", fp);
                     break;
                 case IR_RET:
-                    fputs("    { SwVal rv = st[--sp]; sw_vsp = sw_base; sw_call_depth--; return rv; }\n", fp);
+                    fputs("    { SwVal rv = st[--sp]; sw_gc_frames = sw_gcf.prev; sw_vsp = sw_base; sw_call_depth--; return rv; }\n", fp);
                     break;
                 case IR_RET_VOID:
-                    fputs("    sw_vsp = sw_base; sw_call_depth--; return sw_null();\n", fp);
+                    fputs("    sw_gc_frames = sw_gcf.prev; sw_vsp = sw_base; sw_call_depth--; return sw_null();\n", fp);
                     break;
                 case IR_PRINT:
                     fputs("    sw_print_val(st[--sp], stdout, 0);\n", fp);
@@ -289,11 +311,71 @@ int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *err
                 case IR_MATH_POW:
                     fputs("    { SwVal b = st[--sp], a = st[--sp]; st[sp++] = sw_math_pow(a, b); }\n", fp);
                     break;
+                case IR_FS_EXISTS:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_fs_exists(a); }\n", fp);
+                    break;
+                case IR_FS_REMOVE:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_fs_remove(a); }\n", fp);
+                    break;
+                case IR_FS_MKDIR:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_fs_mkdir(a); }\n", fp);
+                    break;
+                case IR_FS_LIST_DIR:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_fs_list_dir(a); }\n", fp);
+                    break;
+                case IR_OS_ENV:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_os_env(a); }\n", fp);
+                    break;
+                case IR_OS_EXEC:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_os_exec(a); }\n", fp);
+                    break;
+                case IR_TCP_CONNECT:
+                    fputs("    { SwVal b = st[--sp], a = st[--sp]; st[sp++] = sw_tcp_connect(a, b); }\n", fp);
+                    break;
+                case IR_TCP_SEND:
+                    fputs("    { SwVal b = st[--sp], a = st[--sp]; st[sp++] = sw_tcp_send(a, b); }\n", fp);
+                    break;
+                case IR_TCP_RECV:
+                    fputs("    { SwVal b = st[--sp], a = st[--sp]; st[sp++] = sw_tcp_recv(a, b); }\n", fp);
+                    break;
+                case IR_TCP_CLOSE:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_tcp_close(a); }\n", fp);
+                    break;
+                case IR_TCP_LISTEN:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_tcp_listen(a); }\n", fp);
+                    break;
+                case IR_TCP_ACCEPT:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_tcp_accept(a); }\n", fp);
+                    break;
+                case IR_SLEEP_MS:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_sleep_ms(a); }\n", fp);
+                    break;
+                case IR_TIME_MS:
+                    fputs("    st[sp++] = sw_time_ms();\n", fp);
+                    break;
+                case IR_TCP_TIMEOUT:
+                    fputs("    { SwVal b = st[--sp], a = st[--sp]; st[sp++] = sw_tcp_timeout(a, b); }\n", fp);
+                    break;
+                case IR_DL_OPEN:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_dl_open(a); }\n", fp);
+                    break;
+                case IR_DL_CLOSE:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_dl_close(a); }\n", fp);
+                    break;
+                case IR_FFI_CALL_NUM:
+                    fputs("    { SwVal c = st[--sp], b = st[--sp], a = st[--sp]; st[sp++] = sw_ffi_call_num(a, b, c); }\n", fp);
+                    break;
+                case IR_FFI_CALL_INT:
+                    fputs("    { SwVal c = st[--sp], b = st[--sp], a = st[--sp]; st[sp++] = sw_ffi_call_int(a, b, c); }\n", fp);
+                    break;
+                case IR_FFI_CALL_STR:
+                    fputs("    { SwVal c = st[--sp], b = st[--sp], a = st[--sp]; st[sp++] = sw_ffi_call_str(a, b, c); }\n", fp);
+                    break;
                 case IR_TRY_PUSH:
                     fprintf(fp,
                         "    if (sw_try_sp >= SW_TRY_CAP) sw_fail(\"Try nesting limit exceeded\");\n"
                         "    sw_try_vsp[sw_try_sp] = sw_vsp;\n"
-                        "    sw_try_depth[sw_try_sp] = sw_call_depth;\n"
+                        "    sw_try_depth[sw_try_sp] = sw_call_depth; sw_try_gcf[sw_try_sp] = sw_gc_frames;\n"
                         "    sw_try_sp_local[sw_try_sp] = sp;\n"
                         "    if (setjmp(sw_try_buf[sw_try_sp]) == 0) { sw_try_sp++; }\n"
                         "    else { sp = sw_try_sp_local[sw_try_sp]; st[sp++] = sw_str(sw_last_err ? sw_last_err : \"runtime error\"); goto L_%u; }\n",
@@ -309,13 +391,13 @@ int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *err
                     fputs("    sp--;\n", fp);
                     break;
                 case IR_HALT:
-                    fputs("    sw_vsp = sw_base; sw_call_depth--; return sw_null();\n", fp);
+                    fputs("    sw_gc_frames = sw_gcf.prev; sw_vsp = sw_base; sw_call_depth--; return sw_null();\n", fp);
                     break;
             }
         }
         if (is_target[fn->code_count]) fprintf(fp, "L_%zu:\n", fn->code_count);
         fputs("    (void)sp; (void)st; (void)locals;\n", fp);
-        fputs("    sw_call_depth--; return sw_null();\n}\n\n", fp);
+        fputs("    sw_gc_frames = sw_gcf.prev; sw_call_depth--; return sw_null();\n}\n\n", fp);
         free(is_target);
     }
 

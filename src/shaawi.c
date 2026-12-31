@@ -14,11 +14,17 @@
 #define _XOPEN_SOURCE 700
 #include "keywords.h"
 #include <ctype.h>
+#ifdef _WIN32
+#include <process.h>
+#define realpath(path, out) _fullpath((out), (path), 0)
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include "vm.h"
 #include "swb_compiler.h"
@@ -841,8 +847,14 @@ static int compile_c_v2(const char *input_path, const char *output_path) {
 }
 
 static int compile_native(const char *input_path, const char *output_path, int legacy) {
+#ifdef _WIN32
+    char tmp_c[512];
+    const char *tmp_dir = getenv("TEMP");
+    snprintf(tmp_c, sizeof(tmp_c), "%s/shaawi_nat_%ld.c", (tmp_dir && tmp_dir[0]) ? tmp_dir : ".", (long)_getpid());
+#else
     char tmp_c[128];
     snprintf(tmp_c, sizeof(tmp_c), "/tmp/shaawi_nat_%ld.c", (long)getpid());
+#endif
     int gen_rc = legacy ? compile_file(input_path, tmp_c) : compile_c_v2(input_path, tmp_c);
     if (gen_rc != 0) {
         remove(tmp_c);
@@ -850,6 +862,15 @@ static int compile_native(const char *input_path, const char *output_path, int l
     }
     const char *env_cc = getenv("CC");
     const char *cc = (env_cc && env_cc[0]) ? env_cc : "cc";
+#ifdef _WIN32
+    const char *args[] = { cc, "-std=c11", "-O2", tmp_c, "-o", output_path, "-lm", NULL };
+    intptr_t status = _spawnvp(_P_WAIT, cc, args);
+    remove(tmp_c);
+    if (status != 0) {
+        fprintf(stderr, "shaawi: native C compilation failed\n");
+        return 1;
+    }
+#else
     pid_t pid = fork();
     if (pid < 0) {
         perror("shaawi: fork");
@@ -857,7 +878,7 @@ static int compile_native(const char *input_path, const char *output_path, int l
         return 1;
     }
     if (pid == 0) {
-        char *args[] = { (char *)cc, "-std=c11", "-O2", tmp_c, "-o", (char *)output_path, "-lm", NULL };
+        char *args[] = { (char *)cc, "-std=c11", "-O2", tmp_c, "-o", (char *)output_path, "-lm", "-ldl", NULL };
         execvp(cc, args);
         perror("shaawi: execvp");
         _exit(127);
@@ -875,6 +896,7 @@ static int compile_native(const char *input_path, const char *output_path, int l
         fprintf(stderr, "shaawi: native C compilation failed\n");
         return 1;
     }
+#endif
     fprintf(stderr, "Compiled %s -> %s (native)\n", input_path, output_path);
     return 0;
 }
@@ -939,7 +961,232 @@ static int run_bytecode(const char *path, unsigned long long step_limit) {
     return result;
 }
 
+
+static int repl_starts_word(const char *s, const char *w) {
+    size_t n = strlen(w);
+    if (strncmp(s, w, n) != 0) return 0;
+    unsigned char c = (unsigned char)s[n];
+    return c == '\0' || c == ' ' || c == '\t' || c == '(' || c == '{' || c == '\r' || c == '\n';
+}
+
+static int repl_is_print_or_input(const char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (repl_starts_word(s, "اطبع") || repl_starts_word(s, "print")) return 1;
+    if (strstr(s, "اقرأ") || strstr(s, "اقرا") || strstr(s, "إقرأ") || strstr(s, "input(")) return 1;
+    return 0;
+}
+
+static int repl_is_stmt_keyword(const char *s) {
+    static const char *const kws[] = {
+        "متغير", "ثابت", "دع", "let", "const", "var",
+        "اطبع", "print", "اذا", "إذا", "if",
+        "لكل", "for", "طالما", "بينما", "while",
+        "دالة", "func", "function", "جرب", "try",
+        "سجل", "struct", "استورد", "import", "ارمي", "throw",
+        "ارجع", "return", "توقف", "break", "استمر", "continue"
+    };
+    while (*s == ' ' || *s == '\t') s++;
+    for (size_t i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
+        if (repl_starts_word(s, kws[i])) return 1;
+    }
+    return 0;
+}
+
+static void repl_update_depth(const char *line, int *brace_depth, int *end_depth) {
+    int in_str = 0, esc = 0;
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '#') return;
+    for (const char *c = p; *c; c++) {
+        if (esc) { esc = 0; continue; }
+        if (*c == '\\' && in_str) { esc = 1; continue; }
+        if (*c == '"') { in_str = !in_str; continue; }
+        if (in_str) continue;
+        if (*c == '#') break;
+        if (*c == '{') (*brace_depth)++;
+        else if (*c == '}' && *brace_depth > 0) (*brace_depth)--;
+    }
+    if (strchr(p, '{') != NULL || strchr(p, '}') != NULL) return;
+    if (repl_starts_word(p, "اذا") || repl_starts_word(p, "إذا") ||
+        repl_starts_word(p, "لكل") || repl_starts_word(p, "طالما") ||
+        repl_starts_word(p, "بينما") || repl_starts_word(p, "دالة") ||
+        repl_starts_word(p, "جرب") || repl_starts_word(p, "if") ||
+        repl_starts_word(p, "for") || repl_starts_word(p, "while") ||
+        repl_starts_word(p, "func") || repl_starts_word(p, "try")) {
+        (*end_depth)++;
+    } else if ((repl_starts_word(p, "نهاية") || repl_starts_word(p, "end")) && *end_depth > 0) {
+        (*end_depth)--;
+    }
+}
+
+static int repl_compile_and_run(const char *code, unsigned long long step_limit, SwAstError *err_out, char *vm_err, size_t vm_err_cap) {
+    SwAstProgram prog = {0};
+    SwIrModule mod = {0};
+    if (!sw_ast_parse(code, &prog, err_out)) return 0;
+    if (!sw_ir_lower(&prog, &mod, err_out)) {
+        sw_ast_program_free(&prog);
+        return 0;
+    }
+    unsigned char *swb = NULL;
+    size_t swb_len = 0;
+    if (!sw_ir_emit_swb_mem(&mod, &swb, &swb_len, err_out)) {
+        sw_ir_module_free(&mod);
+        sw_ast_program_free(&prog);
+        return 0;
+    }
+    sw_ir_module_free(&mod);
+    sw_ast_program_free(&prog);
+    int rc = shaawi_vm_run_with_limit(swb, swb_len, step_limit, stdout, vm_err, vm_err_cap);
+    free(swb);
+    return rc == 0 ? 1 : -1;
+}
+
+static int run_repl(void) {
+    char *defs = (char *)calloc(1, 1);
+    size_t defs_len = 0, defs_cap = 1;
+    char *buf = (char *)calloc(1, 1);
+    size_t buf_len = 0, buf_cap = 1;
+    if (!defs || !buf) { free(defs); free(buf); fprintf(stderr, "shaawi: out of memory\n"); return 1; }
+
+    int brace_depth = 0, end_depth = 0;
+    char line[4096];
+    puts("شاوي — الوضع التفاعلي (REPL)");
+    puts("اكتب «مساعدة» للأوامر، أو «خروج» للإنهاء.");
+
+    for (;;) {
+        fputs((brace_depth > 0 || end_depth > 0) ? "...   " : "شاوي> ", stdout);
+        fflush(stdout);
+        if (!fgets(line, sizeof(line), stdin)) {
+            putchar('\n');
+            break;
+        }
+        size_t l = strlen(line);
+        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+
+        const char *trim = line;
+        while (*trim == ' ' || *trim == '\t') trim++;
+
+        if (buf_len == 0) {
+            if (*trim == '\0') continue;
+            if (strcmp(trim, "خروج") == 0 || strcmp(trim, "exit") == 0 || strcmp(trim, "quit") == 0) break;
+            if (strcmp(trim, "مساعدة") == 0 || strcmp(trim, "help") == 0) {
+                puts("أوامر الوضع التفاعلي: مساعدة | عرض | امسح | خروج");
+                continue;
+            }
+            if (strcmp(trim, "امسح") == 0 || strcmp(trim, "clear") == 0) {
+                defs_len = 0; defs[0] = '\0';
+                puts("تم مسح الجلسة.");
+                continue;
+            }
+            if (strcmp(trim, "عرض") == 0 || strcmp(trim, "history") == 0) {
+                if (defs_len == 0) puts("(الجلسة فارغة)");
+                else puts(defs);
+                continue;
+            }
+        }
+
+        size_t need = buf_len + l + 2;
+        if (need > buf_cap) {
+            size_t ncap = buf_cap * 2;
+            while (ncap < need) ncap *= 2;
+            char *nb = (char *)realloc(buf, ncap);
+            if (!nb) { fprintf(stderr, "shaawi: out of memory\n"); break; }
+            buf = nb; buf_cap = ncap;
+        }
+        memcpy(buf + buf_len, line, l);
+        buf_len += l;
+        buf[buf_len++] = '\n';
+        buf[buf_len] = '\0';
+
+        repl_update_depth(line, &brace_depth, &end_depth);
+        if (brace_depth > 0 || end_depth > 0) continue;
+
+        int is_multi = (strchr(buf, '\n') != buf + buf_len - 1);
+        size_t cand_len = defs_len + buf_len + 2;
+        char *cand = (char *)malloc(cand_len);
+        if (!cand) { fprintf(stderr, "shaawi: out of memory\n"); break; }
+        memcpy(cand, defs, defs_len);
+        memcpy(cand + defs_len, buf, buf_len + 1);
+
+        SwAstError err = {0};
+        char vm_err[512] = {0};
+        int res = 0;
+        int wrapped = 0;
+        int try_wrap_first = 0;
+        if (!is_multi && !repl_is_stmt_keyword(buf)) {
+            const char *t = buf;
+            while (*t == ' ' || *t == '\t') t++;
+            if (!repl_starts_word(t, "اضف") && !repl_starts_word(t, "احذف") &&
+                !repl_starts_word(t, "push") && !repl_starts_word(t, "pop") &&
+                !repl_is_print_or_input(t)) {
+                int has_assign = 0, in_s = 0, esc = 0;
+                for (const char *c = t; *c; c++) {
+                    if (esc) { esc = 0; continue; }
+                    if (*c == '\\' && in_s) { esc = 1; continue; }
+                    if (*c == '"') { in_s = !in_s; continue; }
+                    if (in_s) continue;
+                    if (*c == '=' && c[1] != '=' && (c == t || (c[-1] != '=' && c[-1] != '!' && c[-1] != '<' && c[-1] != '>'))) {
+                        has_assign = 1;
+                        break;
+                    }
+                }
+                if (!has_assign) try_wrap_first = 1;
+            }
+        }
+
+        if (try_wrap_first) {
+            char *trimmed = (char *)malloc(buf_len + 1);
+            if (trimmed) {
+                memcpy(trimmed, buf, buf_len + 1);
+                size_t tl = strlen(trimmed);
+                while (tl > 0 && (trimmed[tl - 1] == '\n' || trimmed[tl - 1] == '\r' || trimmed[tl - 1] == ' ' || trimmed[tl - 1] == '\t')) trimmed[--tl] = '\0';
+                char *wcand = (char *)malloc(defs_len + tl + 32);
+                if (wcand) {
+                    snprintf(wcand, defs_len + tl + 32, "%sاطبع (%s)\n", defs, trimmed);
+                    res = repl_compile_and_run(wcand, 0, &err, vm_err, sizeof(vm_err));
+                    if (res == 1 || res == -1) wrapped = 1;
+                    free(wcand);
+                }
+                free(trimmed);
+            }
+        }
+        if (!wrapped) {
+            err = (SwAstError){0};
+            vm_err[0] = '\0';
+            res = repl_compile_and_run(cand, 0, &err, vm_err, sizeof(vm_err));
+        }
+        free(cand);
+
+        if (res == 0) {
+            report("repl", &err);
+        } else if (res == -1) {
+            fprintf(stderr, "repl: %s\n", vm_err[0] ? vm_err : "execution failed");
+        } else if (!wrapped && (is_multi || !repl_is_print_or_input(buf))) {
+            size_t dneed = defs_len + buf_len + 1;
+            if (dneed > defs_cap) {
+                size_t ncap = defs_cap * 2;
+                while (ncap < dneed) ncap *= 2;
+                char *nd = (char *)realloc(defs, ncap);
+                if (!nd) { fprintf(stderr, "shaawi: out of memory\n"); break; }
+                defs = nd; defs_cap = ncap;
+            }
+            memcpy(defs + defs_len, buf, buf_len + 1);
+            defs_len += buf_len;
+        }
+
+        buf_len = 0;
+        buf[0] = '\0';
+    }
+
+    free(defs);
+    free(buf);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 1 || (argc == 2 && strcmp(argv[1], "repl") == 0)) {
+        return run_repl();
+    }
     int legacy = 0;
     if (argc > 2 && (strcmp(argv[2], "--legacy") == 0 || strcmp(argv[2], "--v2") == 0)) {
         legacy = strcmp(argv[2], "--legacy") == 0;
@@ -985,6 +1232,6 @@ int main(int argc, char **argv) {
             return legacy ? compile_file(argv[2], argv[4]) : compile_c_v2(argv[2], argv[4]);
         return compile_native(argv[2], argv[4], legacy);
     }
-    fprintf(stderr, "Shaawi compiler\nUsage:\n  %s <program.shw|program.shaawi> [--max-steps <N>]\n  %s compile [--legacy] <input.shw> -o <program|output.c|program.swb>\n  %s build [--legacy] <input.shw> -o <program.swb>\n  %s run <program.swb|program.shw> [--max-steps <N>]\n", argv[0], argv[0], argv[0], argv[0]);
+    fprintf(stderr, "Shaawi compiler\nUsage:\n  %s <program.shw|program.shaawi> [--max-steps <N>]\n  %s compile [--legacy] <input.shw> -o <program|output.c|program.swb>\n  %s build [--legacy] <input.shw> -o <program.swb>\n  %s run <program.swb|program.shw> [--max-steps <N>]\n  %s [repl]\n", argv[0], argv[0], argv[0], argv[0], argv[0]);
     return 2;
 }

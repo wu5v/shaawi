@@ -35,6 +35,8 @@ jobs:
           rm -f /tmp/shaawi_moved_ci /tmp/users_ci_bin /tmp/users_ci.out /tmp/shaawi_users_demo.json
 
   test-windows:
+    # Windows support is experimental: a failure here does not fail the whole run.
+    continue-on-error: true
     runs-on: windows-latest
     defaults:
       run:
@@ -53,6 +55,7 @@ jobs:
 
   build-wasm:
     runs-on: ubuntu-latest
+    needs: [ test-unix ]
     steps:
       - uses: actions/checkout@v4
       - uses: mymindstorm/setup-emsdk@v14

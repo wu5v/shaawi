@@ -167,7 +167,7 @@ static int lower_expr(Lowerer *l, const SwAstExpr *e) {
         }
         case SW_AST_UNARY:
             if (!lower_expr(l, e->right)) return 0;
-            (void)emit(l, e->op == SW_AST_OP_NEGATE ? IR_NEG : IR_NOT, e->line);
+            (void)emit(l, e->op == SW_AST_OP_NEGATE ? IR_NEG : (e->op == SW_AST_OP_BNOT ? IR_BNOT : IR_NOT), e->line);
             return !l->err->message[0];
         case SW_AST_BINARY: {
             if (e->op == SW_AST_OP_AND) {
@@ -201,6 +201,11 @@ static int lower_expr(Lowerer *l, const SwAstExpr *e) {
                 case SW_AST_OP_MULTIPLY: op = IR_MUL; break;
                 case SW_AST_OP_DIVIDE: op = IR_DIV; break;
                 case SW_AST_OP_REMAINDER: op = IR_MOD; break;
+                case SW_AST_OP_BAND: op = IR_BAND; break;
+                case SW_AST_OP_BOR: op = IR_BOR; break;
+                case SW_AST_OP_BXOR: op = IR_BXOR; break;
+                case SW_AST_OP_SHL: op = IR_SHL; break;
+                case SW_AST_OP_SHR: op = IR_SHR; break;
                 case SW_AST_OP_EQUAL: op = IR_EQ; break;
                 case SW_AST_OP_NOT_EQUAL: op = IR_NE; break;
                 case SW_AST_OP_LESS: op = IR_LT; break;
@@ -313,6 +318,105 @@ static int lower_expr(Lowerer *l, const SwAstExpr *e) {
             if (strcmp(e->text, "قوة") == 0 || strcmp(e->text, "pow") == 0) {
                 if (!lower_expr(l, e->items[0]) || !lower_expr(l, e->items[1])) return 0;
                 (void)emit(l, IR_MATH_POW, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "موجود") == 0 || strcmp(e->text, "exists") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_FS_EXISTS, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "حذف_ملف") == 0 || strcmp(e->text, "remove_file") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_FS_REMOVE, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "انشئ_مجلد") == 0 || strcmp(e->text, "mkdir") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_FS_MKDIR, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "قائمة_مجلد") == 0 || strcmp(e->text, "list_dir") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_FS_LIST_DIR, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "بيئة") == 0 || strcmp(e->text, "env") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_OS_ENV, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "نفذ") == 0 || strcmp(e->text, "exec") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_OS_EXEC, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "اتصال_tcp") == 0 || strcmp(e->text, "tcp_connect") == 0) {
+                if (!lower_expr(l, e->items[0]) || !lower_expr(l, e->items[1])) return 0;
+                (void)emit(l, IR_TCP_CONNECT, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "ارسال_tcp") == 0 || strcmp(e->text, "tcp_send") == 0) {
+                if (!lower_expr(l, e->items[0]) || !lower_expr(l, e->items[1])) return 0;
+                (void)emit(l, IR_TCP_SEND, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "استقبال_tcp") == 0 || strcmp(e->text, "tcp_recv") == 0) {
+                if (!lower_expr(l, e->items[0]) || !lower_expr(l, e->items[1])) return 0;
+                (void)emit(l, IR_TCP_RECV, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "اغلاق_tcp") == 0 || strcmp(e->text, "tcp_close") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_TCP_CLOSE, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "استماع_tcp") == 0 || strcmp(e->text, "tcp_listen") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_TCP_LISTEN, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "قبول_tcp") == 0 || strcmp(e->text, "tcp_accept") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_TCP_ACCEPT, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "انتظر") == 0 || strcmp(e->text, "sleep_ms") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_SLEEP_MS, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "وقت_مللي") == 0 || strcmp(e->text, "time_ms") == 0) {
+                (void)emit(l, IR_TIME_MS, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "مؤقت_tcp") == 0 || strcmp(e->text, "tcp_set_timeout") == 0) {
+                if (!lower_expr(l, e->items[0]) || !lower_expr(l, e->items[1])) return 0;
+                (void)emit(l, IR_TCP_TIMEOUT, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "تحميل_مكتبة") == 0 || strcmp(e->text, "dl_open") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_DL_OPEN, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "اغلاق_مكتبة") == 0 || strcmp(e->text, "dl_close") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_DL_CLOSE, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "نداء_c_رقم") == 0 || strcmp(e->text, "ffi_call_num") == 0) {
+                if (!lower_expr(l, e->items[0]) || !lower_expr(l, e->items[1]) || !lower_expr(l, e->items[2])) return 0;
+                (void)emit(l, IR_FFI_CALL_NUM, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "نداء_c_صحيح") == 0 || strcmp(e->text, "ffi_call_int") == 0) {
+                if (!lower_expr(l, e->items[0]) || !lower_expr(l, e->items[1]) || !lower_expr(l, e->items[2])) return 0;
+                (void)emit(l, IR_FFI_CALL_INT, e->line);
+                return !l->err->message[0];
+            }
+            if (strcmp(e->text, "نداء_c_نص") == 0 || strcmp(e->text, "ffi_call_str") == 0) {
+                if (!lower_expr(l, e->items[0]) || !lower_expr(l, e->items[1]) || !lower_expr(l, e->items[2])) return 0;
+                (void)emit(l, IR_FFI_CALL_STR, e->line);
                 return !l->err->message[0];
             }
             uint32_t fidx = 0;
@@ -797,6 +901,12 @@ static const char *op_name(SwIrOp op) {
         case IR_MUL: return "MUL";
         case IR_DIV: return "DIV";
         case IR_MOD: return "MOD";
+        case IR_BAND: return "BAND";
+        case IR_BOR: return "BOR";
+        case IR_BXOR: return "BXOR";
+        case IR_SHL: return "SHL";
+        case IR_SHR: return "SHR";
+        case IR_BNOT: return "BNOT";
         case IR_NEG: return "NEG";
         case IR_NOT: return "NOT";
         case IR_EQ: return "EQ";
@@ -839,6 +949,26 @@ static const char *op_name(SwIrOp op) {
         case IR_MATH_ABS: return "MATH_ABS";
         case IR_MATH_ROUND: return "MATH_ROUND";
         case IR_MATH_POW: return "MATH_POW";
+        case IR_FS_EXISTS: return "FS_EXISTS";
+        case IR_FS_REMOVE: return "FS_REMOVE";
+        case IR_FS_MKDIR: return "FS_MKDIR";
+        case IR_FS_LIST_DIR: return "FS_LIST_DIR";
+        case IR_OS_ENV: return "OS_ENV";
+        case IR_OS_EXEC: return "OS_EXEC";
+        case IR_TCP_CONNECT: return "TCP_CONNECT";
+        case IR_TCP_SEND: return "TCP_SEND";
+        case IR_TCP_RECV: return "TCP_RECV";
+        case IR_TCP_CLOSE: return "TCP_CLOSE";
+        case IR_TCP_LISTEN: return "TCP_LISTEN";
+        case IR_TCP_ACCEPT: return "TCP_ACCEPT";
+        case IR_SLEEP_MS: return "SLEEP_MS";
+        case IR_TIME_MS: return "TIME_MS";
+        case IR_TCP_TIMEOUT: return "TCP_TIMEOUT";
+        case IR_DL_OPEN: return "DL_OPEN";
+        case IR_DL_CLOSE: return "DL_CLOSE";
+        case IR_FFI_CALL_NUM: return "FFI_CALL_NUM";
+        case IR_FFI_CALL_INT: return "FFI_CALL_INT";
+        case IR_FFI_CALL_STR: return "FFI_CALL_STR";
         case IR_TRY_PUSH: return "TRY_PUSH";
         case IR_TRY_POP: return "TRY_POP";
         case IR_THROW: return "THROW";

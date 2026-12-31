@@ -1,7 +1,11 @@
 CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -O2
 INCLUDES = -Iinclude
+ifeq ($(OS),Windows_NT)
 LDLIBS ?= -lm
+else
+LDLIBS ?= -lm -ldl
+endif
 
 HEADERS = include/vm.h include/swb_compiler.h include/ast_frontend.h \
           include/ir.h include/ir_backend.h include/ir_c_backend.h include/keywords.h
@@ -72,7 +76,7 @@ test: shaawi vm_test ast_frontend_test ir_test ir_e2e_test embed_api_test fuzz_t
 	/tmp/shaawi-hello > /tmp/shaawi-hello-c.out
 	./shaawi compile examples/hello.shaawi -o /tmp/shaawi-hello.swb
 	./shaawi run /tmp/shaawi-hello.swb > /tmp/shaawi-hello-swb.out
-	printf 'مرحباً بك في \n42\n' > /tmp/shaawi-hello-swb.expected
+	printf 'مرحباً بك في شاوي\n42\n' > /tmp/shaawi-hello-swb.expected
 	cmp /tmp/shaawi-hello-swb.expected /tmp/shaawi-hello-swb.out
 	cmp /tmp/shaawi-hello-swb.expected /tmp/shaawi-hello-c.out
 	./shaawi build examples/v2/grades-report.shaawi -o /tmp/shaawi-grades.swb

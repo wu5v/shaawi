@@ -1,3 +1,6 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "vm.h"
 
 #include <errno.h>
@@ -9,6 +12,23 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/types.h>
+#include <sys/time.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#endif
+
+#define SW_DL_CAP 64
+static void *sw_vm_dl_handles[SW_DL_CAP];
 
 #define SWB_HEADER_SIZE 28u
 #define FUNCTION_RECORD_SIZE 18u
@@ -24,6 +44,7 @@ enum {
     OP_POP = 0x04, OP_DUP = 0x05,
     OP_ADD = 0x10, OP_SUB = 0x11, OP_MUL = 0x12, OP_DIV = 0x13,
     OP_MOD = 0x14, OP_NEG = 0x15, OP_NOT = 0x16,
+    OP_BAND = 0x17, OP_BOR = 0x18, OP_BXOR = 0x19, OP_SHL = 0x1A, OP_SHR = 0x1B, OP_BNOT = 0x1C,
     OP_EQ = 0x20, OP_NE = 0x21, OP_LT = 0x22, OP_LE = 0x23,
     OP_GT = 0x24, OP_GE = 0x25, OP_AND = 0x28, OP_OR = 0x29,
     OP_JUMP = 0x30, OP_JUMP_IF_FALSE = 0x31,
@@ -227,6 +248,7 @@ static int operand_width(unsigned op) {
         case OP_CALL: return 3;
         case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_TRY_PUSH: return 4;
         case OP_POP: case OP_DUP: case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
+        case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: case OP_BNOT:
         case OP_NEG: case OP_NOT: case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT:
         case OP_GE: case OP_AND: case OP_OR: case OP_GET_INDEX: case OP_SET_INDEX:
         case OP_GET_ITEM: case OP_SET_ITEM:
@@ -729,6 +751,39 @@ vm_dispatch:
                     if (op == OP_ADD) v.as.real = x + y; else if (op == OP_SUB) v.as.real = x - y; else if (op == OP_MUL) v.as.real = x * y; else if (op == OP_DIV) v.as.real = x / y; else v.as.real = fmod(x, y);
                     if (!isfinite(v.as.real)) { set_error(err, cap, "VM: numeric result is not finite at code offset %" PRIu32, at); goto done; }
                 }
+                if (!push(stack, &sp, v, err, cap)) goto done;
+                break;
+            case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR:
+                if (!pop(stack, &sp, &b, err, cap, at) || !pop(stack, &sp, &a, err, cap, at)) goto done;
+                if (!is_number(a) || !a.is_integer || !is_number(b) || !b.is_integer) {
+                    set_error(err, cap, "VM: bitwise operator expects integers at code offset %" PRIu32, at);
+                    goto done;
+                }
+                v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1;
+                {
+                    uint64_t x = (uint64_t)a.as.integer;
+                    int64_t y = b.as.integer;
+                    if (op == OP_BAND) v.as.integer = (int64_t)(x & (uint64_t)y);
+                    else if (op == OP_BOR) v.as.integer = (int64_t)(x | (uint64_t)y);
+                    else if (op == OP_BXOR) v.as.integer = (int64_t)(x ^ (uint64_t)y);
+                    else if (op == OP_SHL) {
+                        if (y < 0 || y >= 64) { set_error(err, cap, "VM: shift count out of range (0..63)"); goto done; }
+                        v.as.integer = (int64_t)(x << (unsigned)y);
+                    } else {
+                        if (y < 0 || y >= 64) { set_error(err, cap, "VM: shift count out of range (0..63)"); goto done; }
+                        v.as.integer = (int64_t)(x >> (unsigned)y);
+                    }
+                }
+                if (!push(stack, &sp, v, err, cap)) goto done;
+                break;
+            case OP_BNOT:
+                if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                if (!is_number(a) || !a.is_integer) {
+                    set_error(err, cap, "VM: bitwise '~' expects an integer at code offset %" PRIu32, at);
+                    goto done;
+                }
+                v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1;
+                v.as.integer = (int64_t)(~(uint64_t)a.as.integer);
                 if (!push(stack, &sp, v, err, cap)) goto done;
                 break;
             case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_AND: case OP_OR:
@@ -1250,6 +1305,397 @@ vm_dispatch:
                     if (!isfinite(res)) { set_error(err, cap, "VM: pow result is not finite"); goto done; }
                     v = value_uninit(); v.type = V_NUMBER; v.is_integer = 0; v.as.real = res;
                     if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 17u) { /* exists(path) -> bool */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING) { set_error(err, cap, "VM: exists expects a path string"); goto done; }
+                    char *path = (char *)malloc(a.as.string.n + 1u);
+                    if (!path) { set_error(err, cap, "VM: out of memory in exists"); goto done; }
+                    if (a.as.string.n) memcpy(path, a.as.string.p, a.as.string.n);
+                    path[a.as.string.n] = '\0';
+                    struct stat st;
+                    int ok = (stat(path, &st) == 0) ? 1 : 0;
+                    free(path);
+                    v = value_uninit(); v.type = V_BOOL; v.as.boolean = ok;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 18u) { /* remove_file(path) -> bool */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING) { set_error(err, cap, "VM: remove_file expects a path string"); goto done; }
+                    char *path = (char *)malloc(a.as.string.n + 1u);
+                    if (!path) { set_error(err, cap, "VM: out of memory in remove_file"); goto done; }
+                    if (a.as.string.n) memcpy(path, a.as.string.p, a.as.string.n);
+                    path[a.as.string.n] = '\0';
+                    int ok = (remove(path) == 0) ? 1 : 0;
+                    free(path);
+                    v = value_uninit(); v.type = V_BOOL; v.as.boolean = ok;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 19u) { /* mkdir(path) -> bool */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING) { set_error(err, cap, "VM: mkdir expects a path string"); goto done; }
+                    char *path = (char *)malloc(a.as.string.n + 1u);
+                    if (!path) { set_error(err, cap, "VM: out of memory in mkdir"); goto done; }
+                    if (a.as.string.n) memcpy(path, a.as.string.p, a.as.string.n);
+                    path[a.as.string.n] = '\0';
+#ifdef _WIN32
+                    int ok = (_mkdir(path) == 0) ? 1 : 0;
+#else
+                    int ok = (mkdir(path, 0755) == 0) ? 1 : 0;
+#endif
+                    free(path);
+                    v = value_uninit(); v.type = V_BOOL; v.as.boolean = ok;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 20u) { /* list_dir(path) -> list */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING) { set_error(err, cap, "VM: list_dir expects a path string"); goto done; }
+                    char *path = (char *)malloc(a.as.string.n + 1u);
+                    if (!path) { set_error(err, cap, "VM: out of memory in list_dir"); goto done; }
+                    if (a.as.string.n) memcpy(path, a.as.string.p, a.as.string.n);
+                    path[a.as.string.n] = '\0';
+                    List *ls = (List *)arena_alloc(&arena, sizeof(*ls), err, cap);
+                    if (!ls) { free(path); goto done; }
+                    ls->length = 0; ls->capacity = 0; ls->items = NULL;
+#ifndef _WIN32
+                    DIR *dir = opendir(path);
+                    if (dir) {
+                        struct dirent *ent;
+                        while ((ent = readdir(dir)) != NULL) {
+                            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+                            size_t nl = strlen(ent->d_name);
+                            unsigned char *own = (unsigned char *)arena_alloc(&arena, nl ? nl : 1u, err, cap);
+                            if (!own) { closedir(dir); free(path); goto done; }
+                            if (nl) memcpy(own, ent->d_name, nl);
+                            if (ls->length >= ls->capacity) {
+                                size_t nc = ls->capacity ? ls->capacity * 2u : 8u;
+                                Value *ni = (Value *)arena_alloc(&arena, nc * sizeof(Value), err, cap);
+                                if (!ni) { closedir(dir); free(path); goto done; }
+                                if (ls->length) memcpy(ni, ls->items, ls->length * sizeof(Value));
+                                ls->items = ni; ls->capacity = nc;
+                            }
+                            Value item = value_uninit(); item.type = V_STRING; item.as.string.p = own; item.as.string.n = nl;
+                            ls->items[ls->length++] = item;
+                        }
+                        closedir(dir);
+                    }
+#endif
+                    free(path);
+                    v = value_uninit(); v.type = V_LIST; v.as.list = ls;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 21u) { /* env(name) -> string or null */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING) { set_error(err, cap, "VM: env expects a string name"); goto done; }
+                    char *name = (char *)malloc(a.as.string.n + 1u);
+                    if (!name) { set_error(err, cap, "VM: out of memory in env"); goto done; }
+                    if (a.as.string.n) memcpy(name, a.as.string.p, a.as.string.n);
+                    name[a.as.string.n] = '\0';
+                    const char *ev = getenv(name);
+                    free(name);
+                    v = value_uninit();
+                    if (!ev) {
+                        v.type = V_NULL;
+                    } else {
+                        size_t el = strlen(ev);
+                        unsigned char *own = (unsigned char *)arena_alloc(&arena, el ? el : 1u, err, cap);
+                        if (!own) goto done;
+                        if (el) memcpy(own, ev, el);
+                        v.type = V_STRING; v.as.string.p = own; v.as.string.n = el;
+                    }
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 22u) { /* exec(cmd) -> int exit code */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING) { set_error(err, cap, "VM: exec expects a command string"); goto done; }
+                    char *cmd = (char *)malloc(a.as.string.n + 1u);
+                    if (!cmd) { set_error(err, cap, "VM: out of memory in exec"); goto done; }
+                    if (a.as.string.n) memcpy(cmd, a.as.string.p, a.as.string.n);
+                    cmd[a.as.string.n] = '\0';
+                    int rc = system(cmd);
+                    free(cmd);
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = (int64_t)rc;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 23u) { /* tcp_connect(host, port) -> int fd or -1 */
+                    if (!pop(stack, &sp, &b, err, cap, at) || !pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING || b.type != V_NUMBER || !b.is_integer) { set_error(err, cap, "VM: tcp_connect expects (host_string, port_int)"); goto done; }
+                    int fd = -1;
+#ifndef _WIN32
+                    char *host = (char *)malloc(a.as.string.n + 1u);
+                    if (!host) { set_error(err, cap, "VM: out of memory in tcp_connect"); goto done; }
+                    if (a.as.string.n) memcpy(host, a.as.string.p, a.as.string.n);
+                    host[a.as.string.n] = '\0';
+                    char pbuf[32]; snprintf(pbuf, sizeof(pbuf), "%" PRId64, b.as.integer);
+                    struct addrinfo hints, *res = NULL, *rp;
+                    memset(&hints, 0, sizeof(hints));
+                    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
+                    if (getaddrinfo(host, pbuf, &hints, &res) == 0) {
+                        for (rp = res; rp != NULL; rp = rp->ai_next) {
+                            int sfd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+                            if (sfd < 0) continue;
+                            if (connect(sfd, rp->ai_addr, rp->ai_addrlen) == 0) { fd = sfd; break; }
+                            close(sfd);
+                        }
+                        freeaddrinfo(res);
+                    }
+                    free(host);
+#endif
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = (int64_t)fd;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 24u) { /* tcp_send(fd, data) -> int sent or -1 */
+                    if (!pop(stack, &sp, &b, err, cap, at) || !pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer || b.type != V_STRING) { set_error(err, cap, "VM: tcp_send expects (fd_int, data_string)"); goto done; }
+                    int64_t sent = -1;
+#ifndef _WIN32
+                    ssize_t r = send((int)a.as.integer, b.as.string.p, b.as.string.n, 0);
+                    sent = (int64_t)r;
+#endif
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = sent;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 25u) { /* tcp_recv(fd, max_bytes) -> string */
+                    if (!pop(stack, &sp, &b, err, cap, at) || !pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer || b.type != V_NUMBER || !b.is_integer) { set_error(err, cap, "VM: tcp_recv expects (fd_int, max_bytes_int)"); goto done; }
+                    size_t want = (b.as.integer > 0) ? (size_t)b.as.integer : 0u;
+                    if (want > (1024u * 1024u)) want = (1024u * 1024u);
+                    unsigned char *buf = (unsigned char *)malloc(want ? want : 1u);
+                    if (!buf) { set_error(err, cap, "VM: out of memory in tcp_recv"); goto done; }
+                    size_t got = 0u;
+#ifndef _WIN32
+                    if (want > 0u) {
+                        ssize_t r = recv((int)a.as.integer, buf, want, 0);
+                        if (r > 0) got = (size_t)r;
+                    }
+#endif
+                    unsigned char *own = (unsigned char *)arena_alloc(&arena, got ? got : 1u, err, cap);
+                    if (!own) { free(buf); goto done; }
+                    if (got) memcpy(own, buf, got);
+                    free(buf);
+                    v = value_uninit(); v.type = V_STRING; v.as.string.p = own; v.as.string.n = got;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 26u) { /* tcp_close(fd) -> bool */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer) { set_error(err, cap, "VM: tcp_close expects fd_int"); goto done; }
+                    int ok = 0;
+#ifndef _WIN32
+                    ok = (close((int)a.as.integer) == 0) ? 1 : 0;
+#endif
+                    v = value_uninit(); v.type = V_BOOL; v.as.boolean = ok;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 27u) { /* tcp_listen(port) -> int fd or -1 */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer) { set_error(err, cap, "VM: tcp_listen expects port_int"); goto done; }
+                    int sfd = -1;
+#ifndef _WIN32
+                    sfd = socket(AF_INET, SOCK_STREAM, 0);
+                    if (sfd >= 0) {
+                        int yes = 1;
+                        setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+                        struct sockaddr_in addr;
+                        memset(&addr, 0, sizeof(addr));
+                        addr.sin_family = AF_INET;
+                        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+                        addr.sin_port = htons((uint16_t)a.as.integer);
+                        if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(sfd, 16) != 0) {
+                            close(sfd);
+                            sfd = -1;
+                        }
+                    }
+#endif
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = (int64_t)sfd;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 28u) { /* tcp_accept(server_fd) -> int client_fd or -1 */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer) { set_error(err, cap, "VM: tcp_accept expects server_fd_int"); goto done; }
+                    int cfd = -1;
+#ifndef _WIN32
+                    cfd = accept((int)a.as.integer, NULL, NULL);
+#endif
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = (int64_t)cfd;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 29u) { /* sleep_ms(ms) -> bool */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer) { set_error(err, cap, "VM: sleep_ms expects integer ms"); goto done; }
+                    int64_t ms = a.as.integer;
+                    if (ms < 0) ms = 0;
+                    if (ms > 3600000) ms = 3600000;
+#ifdef _WIN32
+                    Sleep((DWORD)ms);
+#else
+                    struct timespec ts;
+                    ts.tv_sec = (time_t)(ms / 1000);
+                    ts.tv_nsec = (long)((ms % 1000) * 1000000L);
+                    nanosleep(&ts, NULL);
+#endif
+                    v = value_uninit(); v.type = V_BOOL; v.as.boolean = 1;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 30u) { /* time_ms() -> int */
+                    int64_t tms = 0;
+#ifndef _WIN32
+                    struct timespec ts;
+                    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+                        tms = (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+                    }
+#else
+                    tms = (int64_t)time(NULL) * 1000LL;
+#endif
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = tms;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 31u) { /* tcp_set_timeout(fd, ms) -> bool */
+                    if (!pop(stack, &sp, &b, err, cap, at) || !pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer || b.type != V_NUMBER || !b.is_integer) { set_error(err, cap, "VM: tcp_set_timeout expects (fd_int, ms_int)"); goto done; }
+                    int ok = 0;
+#ifndef _WIN32
+                    int64_t ms = b.as.integer < 0 ? 0 : b.as.integer;
+                    struct timeval tv;
+                    tv.tv_sec = (time_t)(ms / 1000);
+                    tv.tv_usec = (suseconds_t)((ms % 1000) * 1000L);
+                    int r1 = setsockopt((int)a.as.integer, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                    int r2 = setsockopt((int)a.as.integer, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                    ok = (r1 == 0 && r2 == 0) ? 1 : 0;
+#endif
+                    v = value_uninit(); v.type = V_BOOL; v.as.boolean = ok;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 32u) { /* dl_open(path) -> int handle or -1 */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING) { set_error(err, cap, "VM: dl_open expects string path"); goto done; }
+                    int64_t hid = -1;
+#ifndef _WIN32
+                    int slot = -1;
+                    for (int i = 0; i < SW_DL_CAP; i++) {
+                        if (!sw_vm_dl_handles[i]) { slot = i; break; }
+                    }
+                    if (slot >= 0) {
+                        char *pbuf = (char *)malloc(a.as.string.n + 1u);
+                        if (!pbuf) { set_error(err, cap, "VM: out of memory in dl_open"); goto done; }
+                        if (a.as.string.n) memcpy(pbuf, a.as.string.p, a.as.string.n);
+                        pbuf[a.as.string.n] = '\0';
+                        void *h = dlopen(pbuf, RTLD_LAZY);
+                        free(pbuf);
+                        if (h) { sw_vm_dl_handles[slot] = h; hid = (int64_t)slot; }
+                    }
+#endif
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = hid;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 33u) { /* dl_close(handle) -> bool */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer) { set_error(err, cap, "VM: dl_close expects int handle"); goto done; }
+                    int ok = 0;
+#ifndef _WIN32
+                    int64_t hid = a.as.integer;
+                    if (hid >= 0 && hid < SW_DL_CAP && sw_vm_dl_handles[hid]) {
+                        ok = (dlclose(sw_vm_dl_handles[hid]) == 0) ? 1 : 0;
+                        sw_vm_dl_handles[hid] = NULL;
+                    }
+#endif
+                    v = value_uninit(); v.type = V_BOOL; v.as.boolean = ok;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 34u) { /* ffi_call_num(handle, sym, arg) -> float */
+                    Value c_val;
+                    if (!pop(stack, &sp, &c_val, err, cap, at) || !pop(stack, &sp, &b, err, cap, at) || !pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer || b.type != V_STRING || c_val.type != V_NUMBER) {
+                        set_error(err, cap, "VM: ffi_call_num expects (handle_int, symbol_str, number)"); goto done;
+                    }
+#ifndef _WIN32
+                    int64_t hid = a.as.integer;
+                    if (hid < 0 || hid >= SW_DL_CAP || !sw_vm_dl_handles[hid]) {
+                        set_error(err, cap, "VM: ffi_call_num invalid library handle"); goto done;
+                    }
+                    char *sbuf = (char *)malloc(b.as.string.n + 1u);
+                    if (!sbuf) { set_error(err, cap, "VM: out of memory in ffi_call_num"); goto done; }
+                    if (b.as.string.n) memcpy(sbuf, b.as.string.p, b.as.string.n);
+                    sbuf[b.as.string.n] = '\0';
+                    void *sym = dlsym(sw_vm_dl_handles[hid], sbuf);
+                    free(sbuf);
+                    if (!sym) { set_error(err, cap, "VM: ffi_call_num symbol not found"); goto done; }
+                    double (*fn)(double) = NULL;
+                    memcpy(&fn, &sym, sizeof(fn));
+                    double res = fn(as_double(c_val));
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 0; v.as.real = res;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+#else
+                    set_error(err, cap, "VM: FFI not supported on Windows"); goto done;
+#endif
+                } else if (sub == 35u) { /* ffi_call_int(handle, sym, arg) -> int */
+                    Value c_val;
+                    if (!pop(stack, &sp, &c_val, err, cap, at) || !pop(stack, &sp, &b, err, cap, at) || !pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer || b.type != V_STRING ||
+                        (c_val.type != V_NUMBER && c_val.type != V_STRING && c_val.type != V_NULL)) {
+                        set_error(err, cap, "VM: ffi_call_int expects (handle_int, symbol_str, int|str|null)"); goto done;
+                    }
+#ifndef _WIN32
+                    int64_t hid = a.as.integer;
+                    if (hid < 0 || hid >= SW_DL_CAP || !sw_vm_dl_handles[hid]) {
+                        set_error(err, cap, "VM: ffi_call_int invalid library handle"); goto done;
+                    }
+                    char *sbuf = (char *)malloc(b.as.string.n + 1u);
+                    if (!sbuf) { set_error(err, cap, "VM: out of memory in ffi_call_int"); goto done; }
+                    if (b.as.string.n) memcpy(sbuf, b.as.string.p, b.as.string.n);
+                    sbuf[b.as.string.n] = '\0';
+                    void *sym = dlsym(sw_vm_dl_handles[hid], sbuf);
+                    free(sbuf);
+                    if (!sym) { set_error(err, cap, "VM: ffi_call_int symbol not found"); goto done; }
+                    int64_t res = 0;
+                    if (c_val.type == V_NUMBER) {
+                        int64_t (*fn)(int64_t) = NULL;
+                        memcpy(&fn, &sym, sizeof(fn));
+                        int64_t iv = c_val.is_integer ? c_val.as.integer : (int64_t)c_val.as.real;
+                        res = fn(iv);
+                    } else if (c_val.type == V_STRING) {
+                        int64_t (*fn)(const char *) = NULL;
+                        memcpy(&fn, &sym, sizeof(fn));
+                        char *abuf = (char *)malloc(c_val.as.string.n + 1u);
+                        if (!abuf) { set_error(err, cap, "VM: out of memory in ffi_call_int"); goto done; }
+                        if (c_val.as.string.n) memcpy(abuf, c_val.as.string.p, c_val.as.string.n);
+                        abuf[c_val.as.string.n] = '\0';
+                        res = fn(abuf);
+                        free(abuf);
+                    } else {
+                        int64_t (*fn)(void) = NULL;
+                        memcpy(&fn, &sym, sizeof(fn));
+                        res = fn();
+                    }
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = res;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+#else
+                    set_error(err, cap, "VM: FFI not supported on Windows"); goto done;
+#endif
+                } else if (sub == 36u) { /* ffi_call_str(handle, sym, arg) -> string */
+                    Value c_val;
+                    if (!pop(stack, &sp, &c_val, err, cap, at) || !pop(stack, &sp, &b, err, cap, at) || !pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_NUMBER || !a.is_integer || b.type != V_STRING ||
+                        (c_val.type != V_STRING && c_val.type != V_NULL)) {
+                        set_error(err, cap, "VM: ffi_call_str expects (handle_int, symbol_str, str|null)"); goto done;
+                    }
+#ifndef _WIN32
+                    int64_t hid = a.as.integer;
+                    if (hid < 0 || hid >= SW_DL_CAP || !sw_vm_dl_handles[hid]) {
+                        set_error(err, cap, "VM: ffi_call_str invalid library handle"); goto done;
+                    }
+                    char *sbuf = (char *)malloc(b.as.string.n + 1u);
+                    if (!sbuf) { set_error(err, cap, "VM: out of memory in ffi_call_str"); goto done; }
+                    if (b.as.string.n) memcpy(sbuf, b.as.string.p, b.as.string.n);
+                    sbuf[b.as.string.n] = '\0';
+                    void *sym = dlsym(sw_vm_dl_handles[hid], sbuf);
+                    free(sbuf);
+                    if (!sym) { set_error(err, cap, "VM: ffi_call_str symbol not found"); goto done; }
+                    const char *rstr = NULL;
+                    if (c_val.type == V_STRING) {
+                        const char *(*fn)(const char *) = NULL;
+                        memcpy(&fn, &sym, sizeof(fn));
+                        char *abuf = (char *)malloc(c_val.as.string.n + 1u);
+                        if (!abuf) { set_error(err, cap, "VM: out of memory in ffi_call_str"); goto done; }
+                        if (c_val.as.string.n) memcpy(abuf, c_val.as.string.p, c_val.as.string.n);
+                        abuf[c_val.as.string.n] = '\0';
+                        rstr = fn(abuf);
+                        free(abuf);
+                    } else {
+                        const char *(*fn)(void) = NULL;
+                        memcpy(&fn, &sym, sizeof(fn));
+                        rstr = fn();
+                    }
+                    size_t rlen = rstr ? strlen(rstr) : 0u;
+                    unsigned char *own = (unsigned char *)arena_alloc(&arena, rlen ? rlen : 1u, err, cap);
+                    if (!own) goto done;
+                    if (rlen) memcpy(own, rstr, rlen);
+                    v = value_uninit(); v.type = V_STRING; v.as.string.p = own; v.as.string.n = rlen;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
+#else
+                    set_error(err, cap, "VM: FFI not supported on Windows"); goto done;
+#endif
                 } else {
                     set_error(err, cap, "VM: unknown SYS sub-opcode %u", sub);
                     goto done;

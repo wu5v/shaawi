@@ -42,6 +42,12 @@ typedef enum {
     K_GE,
     K_AND,
     K_OR,
+    K_BAND,
+    K_BOR,
+    K_BXOR,
+    K_SHL,
+    K_SHR,
+    K_BNOT,
     K_NOT,
     K_BAD
 } Kind;
@@ -404,20 +410,24 @@ static Tok lex_token(Parser *p) {
             break;
         case '<':
             if (peek_byte(p, 0) == '=') { (void)take_char(p); t.k = K_LE; }
+            else if (peek_byte(p, 0) == '<') { (void)take_char(p); t.k = K_SHL; }
             else t.k = K_LT;
             break;
         case '>':
             if (peek_byte(p, 0) == '=') { (void)take_char(p); t.k = K_GE; }
+            else if (peek_byte(p, 0) == '>') { (void)take_char(p); t.k = K_SHR; }
             else t.k = K_GT;
             break;
         case '&':
             if (peek_byte(p, 0) == '&') { (void)take_char(p); t.k = K_AND; }
-            else { p_error(p, t.line, t.col, "Unknown operator '&'"); t.k = K_BAD; }
+            else t.k = K_BAND;
             break;
         case '|':
             if (peek_byte(p, 0) == '|') { (void)take_char(p); t.k = K_OR; }
-            else { p_error(p, t.line, t.col, "Unknown operator '|'"); t.k = K_BAD; }
+            else t.k = K_BOR;
             break;
+        case '^': t.k = K_BXOR; break;
+        case '~': t.k = K_BNOT; break;
         default:
             p_error(p, t.line, t.col, "Unknown character");
             t.k = K_BAD;
@@ -552,6 +562,11 @@ static int cur_op(const Parser *p) {
         case K_STAR: return SW_AST_OP_MULTIPLY;
         case K_SLASH: return SW_AST_OP_DIVIDE;
         case K_PCT: return SW_AST_OP_REMAINDER;
+        case K_BAND: return SW_AST_OP_BAND;
+        case K_BOR: return SW_AST_OP_BOR;
+        case K_BXOR: return SW_AST_OP_BXOR;
+        case K_SHL: return SW_AST_OP_SHL;
+        case K_SHR: return SW_AST_OP_SHR;
         default: return SW_AST_OP_NONE;
     }
 }
@@ -560,17 +575,22 @@ static int op_prec(int op) {
     switch (op) {
         case SW_AST_OP_OR: return 1;
         case SW_AST_OP_AND: return 2;
+        case SW_AST_OP_BOR: return 3;
+        case SW_AST_OP_BXOR: return 4;
+        case SW_AST_OP_BAND: return 5;
         case SW_AST_OP_EQUAL:
         case SW_AST_OP_NOT_EQUAL:
         case SW_AST_OP_LESS:
         case SW_AST_OP_GREATER:
         case SW_AST_OP_LESS_EQUAL:
-        case SW_AST_OP_GREATER_EQUAL: return 3;
+        case SW_AST_OP_GREATER_EQUAL: return 6;
+        case SW_AST_OP_SHL:
+        case SW_AST_OP_SHR: return 7;
         case SW_AST_OP_ADD:
-        case SW_AST_OP_SUBTRACT: return 4;
+        case SW_AST_OP_SUBTRACT: return 8;
         case SW_AST_OP_MULTIPLY:
         case SW_AST_OP_DIVIDE:
-        case SW_AST_OP_REMAINDER: return 5;
+        case SW_AST_OP_REMAINDER: return 9;
         default: return 0;
     }
 }
@@ -588,7 +608,19 @@ static int is_unary_builtin(const char *s) {
            strcmp(s, "قص") == 0 || strcmp(s, "trim") == 0 ||
            strcmp(s, "جذر") == 0 || strcmp(s, "sqrt") == 0 ||
            strcmp(s, "مطلق") == 0 || strcmp(s, "abs") == 0 ||
-           strcmp(s, "تقريب") == 0 || strcmp(s, "round") == 0;
+           strcmp(s, "تقريب") == 0 || strcmp(s, "round") == 0 ||
+           strcmp(s, "موجود") == 0 || strcmp(s, "exists") == 0 ||
+           strcmp(s, "حذف_ملف") == 0 || strcmp(s, "remove_file") == 0 ||
+           strcmp(s, "انشئ_مجلد") == 0 || strcmp(s, "mkdir") == 0 ||
+           strcmp(s, "قائمة_مجلد") == 0 || strcmp(s, "list_dir") == 0 ||
+           strcmp(s, "بيئة") == 0 || strcmp(s, "env") == 0 ||
+           strcmp(s, "نفذ") == 0 || strcmp(s, "exec") == 0 ||
+           strcmp(s, "اغلاق_tcp") == 0 || strcmp(s, "tcp_close") == 0 ||
+           strcmp(s, "استماع_tcp") == 0 || strcmp(s, "tcp_listen") == 0 ||
+           strcmp(s, "قبول_tcp") == 0 || strcmp(s, "tcp_accept") == 0 ||
+           strcmp(s, "انتظر") == 0 || strcmp(s, "sleep_ms") == 0 ||
+           strcmp(s, "تحميل_مكتبة") == 0 || strcmp(s, "dl_open") == 0 ||
+           strcmp(s, "اغلاق_مكتبة") == 0 || strcmp(s, "dl_close") == 0;
 }
 
 static int is_push_builtin(const char *s) {
@@ -597,11 +629,18 @@ static int is_push_builtin(const char *s) {
            strcmp(s, "تقسيم") == 0 || strcmp(s, "split") == 0 ||
            strcmp(s, "يحتوي") == 0 || strcmp(s, "contains") == 0 ||
            strcmp(s, "دمج") == 0 || strcmp(s, "join") == 0 ||
-           strcmp(s, "قوة") == 0 || strcmp(s, "pow") == 0;
+           strcmp(s, "قوة") == 0 || strcmp(s, "pow") == 0 ||
+           strcmp(s, "اتصال_tcp") == 0 || strcmp(s, "tcp_connect") == 0 ||
+           strcmp(s, "ارسال_tcp") == 0 || strcmp(s, "tcp_send") == 0 ||
+           strcmp(s, "استقبال_tcp") == 0 || strcmp(s, "tcp_recv") == 0 ||
+           strcmp(s, "مؤقت_tcp") == 0 || strcmp(s, "tcp_set_timeout") == 0;
 }
 
 static int is_ternary_builtin(const char *s) {
-    return strcmp(s, "استبدال") == 0 || strcmp(s, "replace") == 0;
+    return strcmp(s, "استبدال") == 0 || strcmp(s, "replace") == 0 ||
+           strcmp(s, "نداء_c_رقم") == 0 || strcmp(s, "ffi_call_num") == 0 ||
+           strcmp(s, "نداء_c_صحيح") == 0 || strcmp(s, "ffi_call_int") == 0 ||
+           strcmp(s, "نداء_c_نص") == 0 || strcmp(s, "ffi_call_str") == 0;
 }
 
 static SwAstExpr *parse_expr(Parser *p, int min_prec);
@@ -624,11 +663,34 @@ static SwAstExpr *parse_postfix(Parser *p, SwAstExpr *base) {
                 expr_free(base);
                 return NULL;
             }
-            idx = expr_new(SW_AST_STRING, p->t);
-            if (!idx) { expr_free(base); return NULL; }
-            idx->text = dupstr(p->t.s);
-            if (!idx->text) { expr_free(idx); expr_free(base); return NULL; }
+            Tok mt = p->t;
+            char *mname = dupstr(mt.s);
+            if (!mname) { expr_free(base); return NULL; }
             next_tok(p);
+            if (eat(p, K_LP)) {
+                SwAstExpr *call = expr_new(SW_AST_CALL, mt);
+                if (!call) { free(mname); expr_free(base); return NULL; }
+                call->text = mname;
+                if (!append_expr(&call->items, &call->item_count, base)) {
+                    expr_free(base); expr_free(call); return NULL;
+                }
+                if (p->t.k != K_RP) {
+                    do {
+                        SwAstExpr *arg = parse_expr(p, 1);
+                        if (!arg || !append_expr(&call->items, &call->item_count, arg)) {
+                            expr_free(arg); expr_free(call); return NULL;
+                        }
+                    } while (eat(p, K_COMMA));
+                }
+                if (!expect(p, K_RP, "Expected ')' after method call arguments")) {
+                    expr_free(call); return NULL;
+                }
+                base = call;
+                continue;
+            }
+            idx = expr_new(SW_AST_STRING, mt);
+            if (!idx) { free(mname); expr_free(base); return NULL; }
+            idx->text = mname;
         }
         SwAstExpr *node = expr_new(SW_AST_INDEX, t);
         if (!node) {
@@ -665,7 +727,7 @@ static SwAstExpr *parse_primary(Parser *p) {
     if (eat(p, K_STR)) {
         x = expr_new(SW_AST_STRING, t);
         if (x) x->text = dupstr(t.s);
-        return x;
+        return parse_postfix(p, x);
     }
     if (t.k == K_LP) {
         next_tok(p);
@@ -750,7 +812,7 @@ static SwAstExpr *parse_primary(Parser *p) {
         }
         return parse_postfix(p, x);
     }
-    if (t.k == K_MINUS || t.k == K_NOT || is_word2(p, "not", "ليس")) {
+    if (t.k == K_MINUS || t.k == K_NOT || t.k == K_BNOT || is_word2(p, "not", "ليس")) {
         next_tok(p);
         if (t.k == K_MINUS && p->t.k == K_NUM && !p->t.is_float &&
             strcmp(p->t.s, "9223372036854775808") == 0) {
@@ -768,8 +830,8 @@ static SwAstExpr *parse_primary(Parser *p) {
         }
         x = expr_new(SW_AST_UNARY, t);
         if (!x) return NULL;
-        x->op = (t.k == K_MINUS) ? SW_AST_OP_NEGATE : SW_AST_OP_NOT;
-        x->right = parse_expr(p, 6);
+        x->op = (t.k == K_MINUS) ? SW_AST_OP_NEGATE : (t.k == K_BNOT ? SW_AST_OP_BNOT : SW_AST_OP_NOT);
+        x->right = parse_expr(p, 10);
         if (!x->right) {
             expr_free(x);
             return NULL;
@@ -798,6 +860,14 @@ static SwAstExpr *parse_primary(Parser *p) {
                 if (!expect(p, K_RP, "Expected ')' after time()")) return NULL;
             }
             return expr_new(SW_AST_TIME, t);
+        }
+        if (!strcmp(t.s, "time_ms") || !strcmp(t.s, "وقت_مللي")) {
+            if (eat(p, K_LP)) {
+                if (!expect(p, K_RP, "Expected ')' after time_ms()")) return NULL;
+            }
+            x = expr_new(SW_AST_CALL, t);
+            if (x) x->text = dupstr("time_ms");
+            return x;
         }
         /* Standard call with parentheses: fn(a, b) */
         if (eat(p, K_LP)) {
@@ -1288,6 +1358,15 @@ static SwAstStmt *parse_statement(Parser *p) {
                 next_tok(p);
             } while (eat(p, K_COMMA));
         }
+        for (size_t i = 0; i < s->param_count; i++) {
+            for (size_t j = i + 1; j < s->param_count; j++) {
+                if (strcmp(s->params[i], s->params[j]) == 0) {
+                    p_error(p, t.line, t.col, "Duplicate field name in struct / حقل مكرر في السجل");
+                    stmt_free(s);
+                    return NULL;
+                }
+            }
+        }
         SwAstExpr *dict = expr_new(SW_AST_DICT, t);
         SwAstStmt *ret = (SwAstStmt *)calloc(1, sizeof(*ret));
         if (!dict || !ret) { expr_free(dict); free(ret); stmt_free(s); return NULL; }
@@ -1649,6 +1728,14 @@ static int chk_expr(Checker *c, const SwAstExpr *e, SwType *out_type) {
         case SW_AST_UNARY: {
             SwType rt = TY_UNKNOWN;
             if (!chk_expr(c, e->right, &rt)) return 0;
+            if (e->op == SW_AST_OP_BNOT) {
+                if (rt != TY_UNKNOWN && rt != TY_INT) {
+                    set_error(c->err, e->line, e->column, "Bitwise '~' expects an integer");
+                    return 0;
+                }
+                if (out_type) *out_type = TY_INT;
+                return 1;
+            }
             if (e->op == SW_AST_OP_NEGATE) {
                 if (rt != TY_UNKNOWN && !ty_is_num(rt)) {
                     set_error(c->err, e->line, e->column, "Unary '-' requires a number");
@@ -1694,6 +1781,16 @@ static int chk_expr(Checker *c, const SwAstExpr *e, SwType *out_type) {
                 if (out_type) *out_type = TY_BOOL;
                 return 1;
             }
+            if (e->op == SW_AST_OP_BAND || e->op == SW_AST_OP_BOR ||
+                e->op == SW_AST_OP_BXOR || e->op == SW_AST_OP_SHL ||
+                e->op == SW_AST_OP_SHR) {
+                if ((lt != TY_UNKNOWN && lt != TY_INT) || (rt != TY_UNKNOWN && rt != TY_INT)) {
+                    set_error(c->err, e->line, e->column, "Bitwise operators expect integers");
+                    return 0;
+                }
+                if (out_type) *out_type = TY_INT;
+                return 1;
+            }
             if (e->op == SW_AST_OP_ADD) {
                 if (lt == TY_STRING || rt == TY_STRING) {
                     if (out_type) *out_type = TY_STRING;
@@ -1717,6 +1814,14 @@ static int chk_expr(Checker *c, const SwAstExpr *e, SwType *out_type) {
             return 1;
         }
         case SW_AST_CALL: {
+            if (strcmp(e->text, "time_ms") == 0 || strcmp(e->text, "وقت_مللي") == 0) {
+                if (e->item_count != 0) {
+                    set_error(c->err, e->line, e->column, "time_ms / وقت_مللي expects 0 arguments");
+                    return 0;
+                }
+                if (out_type) *out_type = TY_INT;
+                return 1;
+            }
             if (is_unary_builtin(e->text)) {
                 if (e->item_count != 1) {
                     set_error(c->err, e->line, e->column, "Builtin expects 1 argument");
@@ -1754,8 +1859,23 @@ static int chk_expr(Checker *c, const SwAstExpr *e, SwType *out_type) {
                     if (out_type) *out_type = TY_UNKNOWN;
                 } else if (strcmp(e->text, "جذر") == 0 || strcmp(e->text, "sqrt") == 0) {
                     if (out_type) *out_type = TY_FLOAT;
-                } else if (strcmp(e->text, "تقريب") == 0 || strcmp(e->text, "round") == 0) {
+                } else if (strcmp(e->text, "تقريب") == 0 || strcmp(e->text, "round") == 0 ||
+                           strcmp(e->text, "نفذ") == 0 || strcmp(e->text, "exec") == 0 ||
+                           strcmp(e->text, "استماع_tcp") == 0 || strcmp(e->text, "tcp_listen") == 0 ||
+                           strcmp(e->text, "قبول_tcp") == 0 || strcmp(e->text, "tcp_accept") == 0 ||
+                           strcmp(e->text, "تحميل_مكتبة") == 0 || strcmp(e->text, "dl_open") == 0) {
                     if (out_type) *out_type = TY_INT;
+                } else if (strcmp(e->text, "موجود") == 0 || strcmp(e->text, "exists") == 0 ||
+                           strcmp(e->text, "حذف_ملف") == 0 || strcmp(e->text, "remove_file") == 0 ||
+                           strcmp(e->text, "انشئ_مجلد") == 0 || strcmp(e->text, "mkdir") == 0 ||
+                           strcmp(e->text, "اغلاق_tcp") == 0 || strcmp(e->text, "tcp_close") == 0 ||
+                           strcmp(e->text, "انتظر") == 0 || strcmp(e->text, "sleep_ms") == 0 ||
+                           strcmp(e->text, "اغلاق_مكتبة") == 0 || strcmp(e->text, "dl_close") == 0) {
+                    if (out_type) *out_type = TY_BOOL;
+                } else if (strcmp(e->text, "قائمة_مجلد") == 0 || strcmp(e->text, "list_dir") == 0) {
+                    if (out_type) *out_type = TY_LIST;
+                } else if (strcmp(e->text, "بيئة") == 0 || strcmp(e->text, "env") == 0) {
+                    if (out_type) *out_type = TY_UNKNOWN;
                 } else {
                     /* نوع / type, نص / str, نص_json / json_encode, قص / trim */
                     if (out_type) *out_type = TY_STRING;
@@ -1763,14 +1883,21 @@ static int chk_expr(Checker *c, const SwAstExpr *e, SwType *out_type) {
                 return 1;
             }
             if (is_ternary_builtin(e->text)) {
+                int is_fn = (strcmp(e->text, "نداء_c_رقم") == 0 || strcmp(e->text, "ffi_call_num") == 0);
+                int is_fi = (strcmp(e->text, "نداء_c_صحيح") == 0 || strcmp(e->text, "ffi_call_int") == 0);
+                int is_fs = (strcmp(e->text, "نداء_c_نص") == 0 || strcmp(e->text, "ffi_call_str") == 0);
                 if (e->item_count != 3) {
-                    set_error(c->err, e->line, e->column, "replace / استبدال expects 3 arguments");
+                    set_error(c->err, e->line, e->column,
+                              is_fn ? "ffi_call_num / نداء_c_رقم expects 3 arguments" :
+                              is_fi ? "ffi_call_int / نداء_c_صحيح expects 3 arguments" :
+                              is_fs ? "ffi_call_str / نداء_c_نص expects 3 arguments" :
+                                      "replace / استبدال expects 3 arguments");
                     return 0;
                 }
                 for (size_t i = 0; i < 3; i++) {
                     if (!chk_expr(c, e->items[i], NULL)) return 0;
                 }
-                if (out_type) *out_type = TY_STRING;
+                if (out_type) *out_type = is_fn ? TY_FLOAT : is_fi ? TY_INT : TY_STRING;
                 return 1;
             }
             if (is_push_builtin(e->text)) {
@@ -1779,6 +1906,10 @@ static int chk_expr(Checker *c, const SwAstExpr *e, SwType *out_type) {
                 int is_ct = (strcmp(e->text, "يحتوي") == 0 || strcmp(e->text, "contains") == 0);
                 int is_jn = (strcmp(e->text, "دمج") == 0 || strcmp(e->text, "join") == 0);
                 int is_pw = (strcmp(e->text, "قوة") == 0 || strcmp(e->text, "pow") == 0);
+                int is_tc = (strcmp(e->text, "اتصال_tcp") == 0 || strcmp(e->text, "tcp_connect") == 0);
+                int is_ts = (strcmp(e->text, "ارسال_tcp") == 0 || strcmp(e->text, "tcp_send") == 0);
+                int is_tr = (strcmp(e->text, "استقبال_tcp") == 0 || strcmp(e->text, "tcp_recv") == 0);
+                int is_tt = (strcmp(e->text, "مؤقت_tcp") == 0 || strcmp(e->text, "tcp_set_timeout") == 0);
                 if (e->item_count != 2) {
                     set_error(c->err, e->line, e->column,
                               is_wf ? "write_file / اكتب_ملف expects 2 arguments" :
@@ -1796,9 +1927,15 @@ static int chk_expr(Checker *c, const SwAstExpr *e, SwType *out_type) {
                         set_error(c->err, e->line, e->column, "String builtin expects a string as first argument");
                         return 0;
                     }
-                    if (out_type) *out_type = is_sp ? TY_LIST : TY_BOOL;
+                    if (out_type) *out_type = is_sp ? TY_LIST : is_ct ? TY_BOOL : (is_jn || is_tr) ? TY_STRING : is_pw ? TY_FLOAT : (is_tc || is_ts) ? TY_INT : TY_BOOL;
                 } else if (is_pw) {
                     if (out_type) *out_type = TY_FLOAT;
+                } else if (is_tc || is_ts) {
+                    if (out_type) *out_type = TY_INT;
+                } else if (is_tr) {
+                    if (out_type) *out_type = TY_STRING;
+                } else if (is_tt) {
+                    if (out_type) *out_type = TY_BOOL;
                 } else if (is_jn) {
                     if (first_t != TY_UNKNOWN && first_t != TY_LIST) {
                         set_error(c->err, e->line, e->column, "join / دمج expects a list as first argument");
@@ -1877,8 +2014,26 @@ static int chk_stmt(Checker *c, const SwAstStmt *s) {
             }
             return 1;
         }
-        case SW_AST_INDEX_ASSIGN:
-            return chk_expr(c, s->target, NULL) && chk_expr(c, s->expr, NULL);
+        case SW_AST_INDEX_ASSIGN: {
+            if (!chk_expr(c, s->target, NULL) || !chk_expr(c, s->expr, NULL)) return 0;
+            if (s->target && s->target->kind == SW_AST_INDEX &&
+                s->target->left && s->target->left->kind == SW_AST_NAME &&
+                s->target->right && s->target->right->kind == SW_AST_STRING && s->target->right->text) {
+                for (size_t i = c->sym_count; i > 0; i--) {
+                    const CheckSym *sym = &c->syms[i - 1];
+                    if (strcmp(sym->name, s->target->left->text) == 0) {
+                        if (sym->struct_func_idx >= 0) {
+                            if (strcmp(s->target->right->text, "__type__") == 0) {
+                                set_error(c->err, s->target->line, s->target->column, "Cannot modify struct __type__ tag / لا يمكن تعديل نوع السجل");
+                                return 0;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            return 1;
+        }
         case SW_AST_PRINT:
         case SW_AST_THROW:
         case SW_AST_EXPR_STMT:
