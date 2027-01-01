@@ -59,6 +59,7 @@ conformance: shaawi
 
 test: shaawi vm_test ast_frontend_test ir_test ir_e2e_test embed_api_test fuzz_test
 	sh scripts/diff-test.sh
+	sh scripts/v2-test.sh
 	./ast_frontend_test
 	./ir_test
 	./ir_e2e_test

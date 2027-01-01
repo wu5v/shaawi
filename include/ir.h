@@ -63,6 +63,7 @@ typedef enum {
     IR_STR_REPLACE,
     IR_STR_TRIM,
     IR_LIST_JOIN,
+    IR_BYTE_LEN,
     IR_MATH_SQRT,
     IR_MATH_ABS,
     IR_MATH_ROUND,

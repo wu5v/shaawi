@@ -539,6 +539,10 @@ SW_UNUSED static int sw_iter_next(SwVal itv, SwVal *out) {
     if (it->idx >= it->len) { *out = sw_null(); return 0; }
     *out = it->items[it->idx++]; return 1;
 }
+SW_UNUSED static SwVal sw_byte_len(SwVal v) {
+    if (v.kind != SW_STR) sw_fail("byte_len expects a string");
+    return sw_int((int64_t)v.as.s->len);
+}
 SW_UNUSED static SwVal sw_len(SwVal v) {
     if (v.kind == SW_LIST) return sw_int((int64_t)v.as.l->len);
     if (v.kind == SW_DICT) return sw_int((int64_t)v.as.d->len);

@@ -32,6 +32,9 @@ typedef struct {
     size_t scope_depth;
     IrLoop loops[IR_MAX_LOOPS];
     size_t loop_depth;
+    /* عدد كتل جرب المفتوحة، وعددها عند بداية كل حلقة */
+    size_t try_depth;
+    size_t loop_try_base[IR_MAX_LOOPS];
 } Lowerer;
 
 static char *ir_dup(const char *s) {
@@ -300,6 +303,11 @@ static int lower_expr(Lowerer *l, const SwAstExpr *e) {
                 (void)emit(l, IR_LIST_JOIN, e->line);
                 return !l->err->message[0];
             }
+            if (strcmp(e->text, "طول_بايت") == 0 || strcmp(e->text, "byte_len") == 0) {
+                if (!lower_expr(l, e->items[0])) return 0;
+                (void)emit(l, IR_BYTE_LEN, e->line);
+                return !l->err->message[0];
+            }
             if (strcmp(e->text, "جذر") == 0 || strcmp(e->text, "sqrt") == 0) {
                 if (!lower_expr(l, e->items[0])) return 0;
                 (void)emit(l, IR_MATH_SQRT, e->line);
@@ -512,7 +520,9 @@ static int lower_stmt(Lowerer *l, const SwAstStmt *s) {
             size_t tp = emit(l, IR_TRY_PUSH, s->line);
             size_t saved = l->local_len;
             l->scope_depth++;
+            l->try_depth++;
             if (!lower_stmts(l, s->then_items, s->then_count)) return 0;
+            l->try_depth--;
             l->scope_depth--;
             l->local_len = saved;
             (void)emit(l, IR_TRY_POP, s->line);
@@ -564,6 +574,7 @@ static int lower_stmt(Lowerer *l, const SwAstStmt *s) {
             size_t start = l->fn->code_count;
             if (!lower_expr(l, s->expr)) return 0;
             size_t jz = emit(l, IR_JZ, s->line);
+            l->loop_try_base[l->loop_depth] = l->try_depth;
             IrLoop *lp = &l->loops[l->loop_depth++];
             memset(lp, 0, sizeof(*lp));
             lp->cont_known = 1;
@@ -610,6 +621,7 @@ static int lower_stmt(Lowerer *l, const SwAstStmt *s) {
             (void)emit(l, IR_LE, s->line);
             size_t jz = emit(l, IR_JZ, s->line);
 
+            l->loop_try_base[l->loop_depth] = l->try_depth;
             IrLoop *lp = &l->loops[l->loop_depth++];
             memset(lp, 0, sizeof(*lp));
             lp->cont_known = 0;
@@ -651,6 +663,8 @@ static int lower_stmt(Lowerer *l, const SwAstStmt *s) {
                 ir_err(l->err, s->line, "IR lowering: break outside loop");
                 return 0;
             }
+            for (size_t t = l->loop_try_base[l->loop_depth - 1]; t < l->try_depth; t++)
+                (void)emit(l, IR_TRY_POP, s->line);
             size_t j = emit(l, IR_JMP, s->line);
             IrLoop *lp = &l->loops[l->loop_depth - 1];
             if (!loop_push_site(&lp->breaks, &lp->break_count, &lp->break_cap, j)) {
@@ -664,6 +678,8 @@ static int lower_stmt(Lowerer *l, const SwAstStmt *s) {
                 ir_err(l->err, s->line, "IR lowering: continue outside loop");
                 return 0;
             }
+            for (size_t t = l->loop_try_base[l->loop_depth - 1]; t < l->try_depth; t++)
+                (void)emit(l, IR_TRY_POP, s->line);
             size_t j = emit(l, IR_JMP, s->line);
             IrLoop *lp = &l->loops[l->loop_depth - 1];
             if (!loop_push_site(&lp->continues, &lp->cont_count, &lp->cont_cap, j)) {
@@ -675,8 +691,10 @@ static int lower_stmt(Lowerer *l, const SwAstStmt *s) {
         case SW_AST_RETURN:
             if (s->expr) {
                 if (!lower_expr(l, s->expr)) return 0;
+                for (size_t t = 0; t < l->try_depth; t++) (void)emit(l, IR_TRY_POP, s->line);
                 (void)emit(l, IR_RET, s->line);
             } else {
+                for (size_t t = 0; t < l->try_depth; t++) (void)emit(l, IR_TRY_POP, s->line);
                 (void)emit(l, IR_RET_VOID, s->line);
             }
             return !l->err->message[0];
@@ -712,6 +730,7 @@ static int lower_stmt(Lowerer *l, const SwAstStmt *s) {
             size_t st = emit(l, IR_STORE, s->line);
             l->fn->code[st].arg1 = elem_slot;
 
+            l->loop_try_base[l->loop_depth] = l->try_depth;
             IrLoop *lp = &l->loops[l->loop_depth++];
             memset(lp, 0, sizeof(*lp));
             lp->cont_known = 1;
@@ -945,6 +964,7 @@ static const char *op_name(SwIrOp op) {
         case IR_STR_REPLACE: return "STR_REPLACE";
         case IR_STR_TRIM: return "STR_TRIM";
         case IR_LIST_JOIN: return "LIST_JOIN";
+        case IR_BYTE_LEN: return "BYTE_LEN";
         case IR_MATH_SQRT: return "MATH_SQRT";
         case IR_MATH_ABS: return "MATH_ABS";
         case IR_MATH_ROUND: return "MATH_ROUND";

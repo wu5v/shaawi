@@ -63,6 +63,7 @@ jobs:
         run: |
           make wasm
           ls -lh web/shaawi.js web/shaawi.wasm web/index.html
+          node tests/wasm-smoke.js
       - name: Upload GitHub Pages artifact
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: actions/upload-pages-artifact@v3

@@ -299,6 +299,9 @@ int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *err
                 case IR_LIST_JOIN:
                     fputs("    { SwVal b = st[--sp], a = st[--sp]; st[sp++] = sw_list_join(a, b); }\n", fp);
                     break;
+                case IR_BYTE_LEN:
+                    fputs("    { SwVal a = st[--sp]; st[sp++] = sw_byte_len(a); }\n", fp);
+                    break;
                 case IR_MATH_SQRT:
                     fputs("    { SwVal a = st[--sp]; st[sp++] = sw_math_sqrt(a); }\n", fp);
                     break;

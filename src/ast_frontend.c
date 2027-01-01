@@ -606,6 +606,7 @@ static int is_unary_builtin(const char *s) {
            strcmp(s, "فك_json") == 0 || strcmp(s, "json_decode") == 0 ||
            strcmp(s, "نص_json") == 0 || strcmp(s, "json_encode") == 0 ||
            strcmp(s, "قص") == 0 || strcmp(s, "trim") == 0 ||
+           strcmp(s, "طول_بايت") == 0 || strcmp(s, "byte_len") == 0 ||
            strcmp(s, "جذر") == 0 || strcmp(s, "sqrt") == 0 ||
            strcmp(s, "مطلق") == 0 || strcmp(s, "abs") == 0 ||
            strcmp(s, "تقريب") == 0 || strcmp(s, "round") == 0 ||
@@ -1829,7 +1830,13 @@ static int chk_expr(Checker *c, const SwAstExpr *e, SwType *out_type) {
                 }
                 SwType at = TY_UNKNOWN;
                 if (!chk_expr(c, e->items[0], &at)) return 0;
-                if (strcmp(e->text, "طول") == 0 || strcmp(e->text, "len") == 0) {
+                if (strcmp(e->text, "طول_بايت") == 0 || strcmp(e->text, "byte_len") == 0) {
+                    if (at != TY_UNKNOWN && at != TY_STRING) {
+                        set_error(c->err, e->line, e->column, "byte_len / طول_بايت expects a string");
+                        return 0;
+                    }
+                    if (out_type) *out_type = TY_INT;
+                } else if (strcmp(e->text, "طول") == 0 || strcmp(e->text, "len") == 0) {
                     if (at != TY_UNKNOWN && at != TY_LIST && at != TY_DICT && at != TY_STRING) {
                         set_error(c->err, e->line, e->column, "len / طول expects a list, dict, or string");
                         return 0;

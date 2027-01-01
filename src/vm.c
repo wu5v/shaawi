@@ -1274,6 +1274,12 @@ vm_dispatch:
                     free(buf.d);
                     v = value_uninit(); v.type = V_STRING; v.as.string.p = own; v.as.string.n = buf.len;
                     if (!push(stack, &sp, v, err, cap)) goto done;
+                } else if (sub == 37u) { /* byte_len(string) -> int */
+                    if (!pop(stack, &sp, &a, err, cap, at)) goto done;
+                    if (a.type != V_STRING) { set_error(err, cap, "VM: byte_len expects a string"); goto done; }
+                    size_t bytes = a.as.string.n;
+                    v = value_uninit(); v.type = V_NUMBER; v.is_integer = 1; v.as.integer = (int64_t)bytes;
+                    if (!push(stack, &sp, v, err, cap)) goto done;
                 } else if (sub == 13u) { /* sqrt(num) -> float */
                     if (!pop(stack, &sp, &a, err, cap, at)) goto done;
                     if (a.type != V_NUMBER) { set_error(err, cap, "VM: sqrt expects a number"); goto done; }

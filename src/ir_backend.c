@@ -359,6 +359,7 @@ int sw_ir_emit_swb_mem(const SwIrModule *mod, unsigned char **out_bytes, size_t 
                 case IR_STR_REPLACE: ok = emit_u8(&fcode, SW_OP_SYS) && emit_u8(&fcode, 10u); break;
                 case IR_STR_TRIM: ok = emit_u8(&fcode, SW_OP_SYS) && emit_u8(&fcode, 11u); break;
                 case IR_LIST_JOIN: ok = emit_u8(&fcode, SW_OP_SYS) && emit_u8(&fcode, 12u); break;
+                case IR_BYTE_LEN: ok = emit_u8(&fcode, SW_OP_SYS) && emit_u8(&fcode, 37u); break;
                 case IR_MATH_SQRT: ok = emit_u8(&fcode, SW_OP_SYS) && emit_u8(&fcode, 13u); break;
                 case IR_MATH_ABS: ok = emit_u8(&fcode, SW_OP_SYS) && emit_u8(&fcode, 14u); break;
                 case IR_MATH_ROUND: ok = emit_u8(&fcode, SW_OP_SYS) && emit_u8(&fcode, 15u); break;
