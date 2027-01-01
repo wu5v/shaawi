@@ -216,6 +216,9 @@
       color: var(--muted);
     }
     .editor-tools .row { display: flex; gap: 6px; align-items: center; }
+    #acBar { display: flex; gap: 6px; overflow-x: auto; padding: 6px 10px; flex: none; }
+    #acBar[hidden] { display: none; }
+    #acBar button { flex: none; font: inherit; font-size: 15px; padding: 6px 14px; border-radius: 8px; border: 1px solid #8b7cf6; background: transparent; color: inherit; }
     .editor-wrap {
       flex: 1;
       position: relative;
@@ -417,6 +420,7 @@
         <button id="copyCodeBtn" type="button">نسخ</button>
       </div>
     </div>
+    <div id="acBar" dir="rtl" hidden></div>
     <div class="editor-wrap">
       <pre id="highlightLayer" aria-hidden="true"></pre>
       <textarea id="codeInput" spellcheck="false" autocapitalize="off" autocomplete="off" dir="rtl" aria-label="محرر كود شاوي"></textarea>
@@ -744,6 +748,69 @@ end`
     codeInput.addEventListener("input", () => { renderHighlight(); updateCursor(); });
     codeInput.addEventListener("click", updateCursor);
     codeInput.addEventListener("keyup", updateCursor);
+    // الإكمال التلقائي
+    const acBar = document.getElementById("acBar");
+    const AC_WORD = "A-Za-z_\\u0621-\\u065F\\u0671-\\u06D3";
+    const AC_CHARS = AC_WORD + "0-9\\u0660-\\u0669";
+    const acTail = new RegExp("[" + AC_WORD + "][" + AC_CHARS + "]*$");
+    const acAll = new RegExp("[" + AC_WORD + "][" + AC_CHARS + "]*", "g");
+    const acFold = w => w.replace(/[أإآ]/g, "ا").toLowerCase();
+
+    function acMatches() {
+      const pos = codeInput.selectionStart;
+      if (pos !== codeInput.selectionEnd) return { typed: "", list: [] };
+      const before = codeInput.value.slice(0, pos);
+      const line = before.slice(before.lastIndexOf("\n") + 1);
+      const typed = (line.match(acTail) || [""])[0];
+      // لا اقتراحات داخل نص أو تعليق
+      const bare = line.replace(/"(\\.|[^"\\])*"/g, "");
+      if (!typed || /"|#|\/\//.test(bare)) return { typed: "", list: [] };
+      const rest = codeInput.value.slice(0, pos - typed.length) + " " + codeInput.value.slice(pos);
+      const code = rest.replace(/"(\\.|[^"\\\n])*"|(#|\/\/).*/g, " ");
+      const key = acFold(typed);
+      const seen = new Set();
+      const list = [];
+      for (const w of [...(code.match(acAll) || []), ...KEYWORDS, ...BUILTINS]) {
+        const f = acFold(w);
+        if (w === typed || !f.startsWith(key) || seen.has(f)) continue;
+        seen.add(f);
+        list.push(w);
+      }
+      return { typed, list: list.slice(0, 8) };
+    }
+
+    function acAccept(word, typed) {
+      const end = codeInput.selectionStart;
+      codeInput.setRangeText(word + " ", end - typed.length, end, "end");
+      codeInput.focus();
+      renderHighlight();
+      updateCursor();
+      acRender();
+    }
+
+    function acRender() {
+      const { typed, list } = acMatches();
+      acBar.textContent = "";
+      acBar.hidden = !list.length;
+      for (const w of list) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = w;
+        // يبقي لوحة المفاتيح مفتوحة
+        b.addEventListener("pointerdown", e => e.preventDefault());
+        b.addEventListener("click", () => acAccept(w, typed));
+        acBar.appendChild(b);
+      }
+    }
+
+    codeInput.addEventListener("input", acRender);
+    codeInput.addEventListener("click", acRender);
+    codeInput.addEventListener("keydown", e => {
+      if (e.key !== "Tab" || e.shiftKey) return;
+      const { typed, list } = acMatches();
+      if (list.length) { e.preventDefault(); acAccept(list[0], typed); }
+    });
+
     codeInput.addEventListener("scroll", () => {
       highlightLayer.scrollTop = codeInput.scrollTop;
       highlightLayer.scrollLeft = codeInput.scrollLeft;
