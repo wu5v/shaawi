@@ -219,6 +219,8 @@
     #acBar { display: flex; gap: 6px; overflow-x: auto; padding: 6px 10px; flex: none; }
     #acBar[hidden] { display: none; }
     #acBar button { flex: none; font: inherit; font-size: 15px; padding: 6px 14px; border-radius: 8px; border: 1px solid #8b7cf6; background: transparent; color: inherit; }
+    .editor-tools { flex-wrap: wrap; gap: 6px; }
+    #projSel, #fileSel { font: inherit; max-width: 130px; padding: 6px; border-radius: 8px; background: transparent; color: inherit; border: 1px solid #8b7cf6; }
     .editor-wrap {
       flex: 1;
       position: relative;
@@ -414,7 +416,13 @@
       <button class="sym-btn" type="button" data-ins="    " title="مسافة بادئة">⇥</button>
     </div>
     <div class="editor-tools">
-      <span>ملف: <code>main.shw</code></span>
+      <div class="row">
+        <select id="projSel" aria-label="المشروع"></select>
+        <select id="fileSel" aria-label="الملف"></select>
+        <button id="projNew" type="button">+ مشروع</button>
+        <button id="fileNew" type="button">+ ملف</button>
+        <button id="fileDel" type="button">حذف</button>
+      </div>
       <div class="row">
         <button id="fmtBtn" type="button">تنسيق</button>
         <button id="copyCodeBtn" type="button">نسخ</button>
@@ -630,7 +638,9 @@ end`
       card.className = "ex-card";
       card.innerHTML = `<div class="ex-title">${ex.title}</div><div class="ex-desc">${ex.desc}</div><span class="ex-tag">${ex.tag}</span>`;
       card.addEventListener("click", () => {
+        if (codeInput.value.trim() && !confirm("المثال يستبدل محتوى " + db.file + "، تكمل؟")) return;
         codeInput.value = ex.code;
+        saveCurrent();
         renderHighlight();
         updateCursor();
         switchPage("editor");
@@ -638,6 +648,85 @@ end`
       });
       examplesGrid.appendChild(card);
     });
+
+    // المشاريع: تنحفظ في هذا المتصفح
+    const STORE = "shaawi-projects";
+    const projSel = document.getElementById("projSel");
+    const fileSel = document.getElementById("fileSel");
+    let db = null, loaded = false, canSave = true;
+
+    function saveCurrent() {
+      if (!loaded) return;
+      db.projects[db.project][db.file] = codeInput.value;
+      if (!canSave) return;
+      try { localStorage.setItem(STORE, JSON.stringify(db)); }
+      catch (e) { canSave = false; showToast("تعذر الحفظ! نزّل ملفاتك"); }
+    }
+    function fill(sel, names, current) {
+      sel.replaceChildren(...names.map(n => new Option(n, n, false, n === current)));
+    }
+    function openFile(project, file) {
+      loaded = false;
+      db.project = project;
+      db.file = file;
+      codeInput.value = db.projects[project][file];
+      fill(projSel, Object.keys(db.projects), project);
+      fill(fileSel, Object.keys(db.projects[project]), file);
+      renderHighlight();
+      updateCursor();
+      loaded = true;
+      saveCurrent();
+    }
+    function askName(text) {
+      const n = (prompt(text) || "").trim();
+      return /^[^"\/\\]{1,40}$/.test(n) && n !== "__proto__" ? n : "";
+    }
+    function initProjects(starter) {
+      try {
+        const raw = localStorage.getItem(STORE);
+        if (raw) db = JSON.parse(raw);
+        if (db && !db.projects[db.project]) db = null;
+      } catch (e) { canSave = false; db = null; }
+      if (!db) db = { project: "مشروعي", file: "main.shw", projects: { "مشروعي": { "main.shw": starter } } };
+      openFile(db.project, db.file);
+    }
+    projSel.addEventListener("change", () => openFile(projSel.value, "main.shw"));
+    fileSel.addEventListener("change", () => openFile(db.project, fileSel.value));
+    document.getElementById("projNew").addEventListener("click", () => {
+      const n = askName("اسم المشروع الجديد");
+      if (!n) return;
+      if (!Object.hasOwn(db.projects, n)) db.projects[n] = { "main.shw": "" };
+      openFile(n, "main.shw");
+    });
+    document.getElementById("fileNew").addEventListener("click", () => {
+      let n = askName("اسم الملف الجديد");
+      if (!n) return;
+      if (!n.endsWith(".shw")) n += ".shw";
+      if (!Object.hasOwn(db.projects[db.project], n)) db.projects[db.project][n] = "";
+      openFile(db.project, n);
+    });
+    document.getElementById("fileDel").addEventListener("click", () => {
+      if (db.file !== "main.shw") {
+        if (!confirm("تحذف الملف " + db.file + "؟")) return;
+        delete db.projects[db.project][db.file];
+        openFile(db.project, "main.shw");
+      } else {
+        if (Object.keys(db.projects).length === 1) { showToast("ما تقدر تحذف آخر مشروع"); return; }
+        if (!confirm("تحذف المشروع كله: " + db.project + "؟")) return;
+        delete db.projects[db.project];
+        openFile(Object.keys(db.projects)[0], "main.shw");
+      }
+    });
+    codeInput.addEventListener("input", saveCurrent);
+
+    // يدمج الملفات المستوردة قبل التشغيل، كل ملف مرة وحدة
+    function expandImports(name, seen) {
+      const files = db.projects[db.project];
+      if (!Object.hasOwn(files, name)) throw new Error("الملف غير موجود: " + name);
+      seen.add(name);
+      return files[name].replace(/^[ \t]*(?:استورد|import)[ \t]+"([^"\n]+)"[ \t\r]*$/gm,
+        (line, dep) => seen.has(dep) ? "" : expandImports(dep, seen));
+    }
 
     // Quick-insert symbols bar
     document.querySelectorAll(".sym-btn").forEach(btn => {
@@ -811,6 +900,8 @@ end`
       if (list.length) { e.preventDefault(); acAccept(list[0], typed); }
     });
 
+    document.addEventListener("click", saveCurrent);
+
     codeInput.addEventListener("scroll", () => {
       highlightLayer.scrollTop = codeInput.scrollTop;
       highlightLayer.scrollLeft = codeInput.scrollLeft;
@@ -844,10 +935,10 @@ end`
       const blob = new Blob([codeInput.value], { type: "text/plain;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = "main.shw";
+      a.download = db.file;
       a.click();
       URL.revokeObjectURL(a.href);
-      showToast("تم تنزيل main.shw");
+      showToast("تم تنزيل " + db.file);
     });
 
     clearOutBtn.addEventListener("click", () => {
@@ -867,7 +958,16 @@ end`
         outputBox.textContent = "محرك شاوي غير جاهز. تأكد من وجود shaawi.js و shaawi.wasm بجانب الصفحة.";
         return;
       }
-      const src = codeInput.value;
+      saveCurrent();
+      let src;
+      try { src = expandImports("main.shw", new Set()); }
+      catch (e) {
+        outputBox.classList.add("err");
+        outBadge.className = "badge err";
+        outBadge.textContent = "خطأ";
+        outputBox.textContent = e.message;
+        return;
+      }
       const outCap = 65536;
       const errCap = 4096;
       const srcBytes = shaawiMod.lengthBytesUTF8(src) + 1;
@@ -918,9 +1018,7 @@ end`
     });
 
     // Initial state
-    codeInput.value = EXAMPLES[0].code;
-    renderHighlight();
-    updateCursor();
+    initProjects(EXAMPLES[0].code);
 
     if (typeof ShaawiModule !== "function") {
       statusBadge.className = "engine-badge error";
