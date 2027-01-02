@@ -241,6 +241,7 @@ SW_UNUSED static void sw_gc_safepoint(void) {
     if (sw_mem_bytes >= sw_gc_threshold) sw_gc_collect();
 }
 
+static const char *sw_loc = NULL;
 static void sw_fail(const char *msg) {
     if (sw_try_sp > 0u) {
         sw_try_sp--;
@@ -250,7 +251,9 @@ static void sw_fail(const char *msg) {
         sw_gc_frames = sw_try_gcf[sw_try_sp];
         longjmp(sw_try_buf[sw_try_sp], 1);
     }
-    fprintf(stderr, "%s\n", msg); sw_free_all(); exit(1);
+    if (sw_loc) fprintf(stderr, "%s: %s\n", sw_loc, msg);
+    else fprintf(stderr, "%s\n", msg);
+    sw_free_all(); exit(1);
 }
 static SwVal sw_null(void) { SwVal v; v.kind = SW_NULL; v.as.i = 0; return v; }
 SW_UNUSED static SwVal sw_bool(int b) { SwVal v; v.kind = SW_BOOL; v.as.b = b ? 1 : 0; return v; }
