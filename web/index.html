@@ -221,6 +221,15 @@
     #acBar button { flex: none; font: inherit; font-size: 15px; padding: 6px 14px; border-radius: 8px; border: 1px solid #8b7cf6; background: transparent; color: inherit; }
     .editor-tools { flex-wrap: wrap; gap: 6px; }
     #projSel, #fileSel { font: inherit; max-width: 130px; padding: 6px; border-radius: 8px; background: transparent; color: inherit; border: 1px solid #8b7cf6; }
+    html, body { overflow-x: hidden; }
+    header, .editor-tools, .editor-tools .row { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+    section, .code-row, .editor-wrap { min-width: 0; max-width: 100%; }
+    .code-row { display: flex; direction: rtl; flex: 1; min-height: 0; }
+    #gutter { flex: none; margin: 0; padding: 14px 8px; min-width: 38px; overflow: hidden; text-align: center; direction: ltr; white-space: pre; line-height: 1.75; font-family: var(--font); color: var(--muted); background: var(--bg); border-left: 1px solid rgba(139,124,246,.3); user-select: none; -webkit-user-select: none; }
+    #preview { position: fixed; inset: 0; z-index: 99; display: flex; flex-direction: column; background: #fff; padding-top: env(safe-area-inset-top); }
+    #preview[hidden] { display: none; }
+    #preview iframe { flex: 1; border: 0; }
+    #preview button, #previewBtn { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #8b7cf6; background: #8b7cf6; color: #fff; }
     .editor-wrap {
       flex: 1;
       position: relative;
@@ -422,6 +431,7 @@
         <button id="projNew" type="button">+ مشروع</button>
         <button id="fileNew" type="button">+ ملف</button>
         <button id="fileDel" type="button">حذف</button>
+        <button id="previewBtn" type="button">معاينة الموقع</button>
       </div>
       <div class="row">
         <button id="fmtBtn" type="button">تنسيق</button>
@@ -429,10 +439,12 @@
       </div>
     </div>
     <div id="acBar" dir="rtl" hidden></div>
+    <div class="code-row"><pre id="gutter" aria-hidden="true">1</pre>
     <div class="editor-wrap">
       <pre id="highlightLayer" aria-hidden="true"></pre>
       <textarea id="codeInput" spellcheck="false" autocapitalize="off" autocomplete="off" dir="rtl" aria-label="محرر كود شاوي"></textarea>
-    </div>
+    </div></div>
+    <div id="preview" hidden><button type="button" id="previewClose">إغلاق المعاينة</button><iframe sandbox="allow-scripts" title="معاينة"></iframe></div>
   </section>
 
   <section class="page" id="page-output">
@@ -701,7 +713,7 @@ end`
     document.getElementById("fileNew").addEventListener("click", () => {
       let n = askName("اسم الملف الجديد");
       if (!n) return;
-      if (!n.endsWith(".shw")) n += ".shw";
+      if (!/\.(shw|html|css|js)$/.test(n)) n += ".shw";
       if (!Object.hasOwn(db.projects[db.project], n)) db.projects[db.project][n] = "";
       openFile(db.project, n);
     });
@@ -776,6 +788,7 @@ end`
     }
     codeInput.addEventListener("beforeinput", e => {
       if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
+      if (db && !db.file.endsWith(".shw")) return;
       e.preventDefault();
       if (codeInput.selectionStart === codeInput.selectionEnd) realignLine();
       const before = codeInput.value.slice(0, codeInput.selectionStart).split("\n");
@@ -784,12 +797,142 @@ end`
       codeInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     codeInput.addEventListener("input", e => {
-      if (e.inputType === "insertText" && codeInput.selectionStart === codeInput.selectionEnd) {
+      if (db && db.file.endsWith(".shw") && e.inputType === "insertText" && codeInput.selectionStart === codeInput.selectionEnd) {
         const before = codeInput.value;
         realignLine();
         if (codeInput.value !== before) codeInput.dispatchEvent(new Event("input", { bubbles: true }));
       }
     });
+
+    // أرقام الأسطر
+    const gutter = document.getElementById("gutter");
+    function updateGutter() {
+      const n = codeInput.value.split("\n").length;
+      gutter.textContent = Array.from({ length: n + 1 }, (_, i) => i < n ? i + 1 : "").join("\n");
+      gutter.style.fontSize = getComputedStyle(codeInput).fontSize;
+      gutter.scrollTop = codeInput.scrollTop;
+    }
+    new MutationObserver(updateGutter).observe(document.getElementById("highlightLayer"), { childList: true, subtree: true, characterData: true });
+    codeInput.addEventListener("input", updateGutter);
+    codeInput.addEventListener("scroll", updateGutter);
+    document.addEventListener("click", updateGutter);
+
+    // معاينة الموقع: ملف HTML مع ملفات CSS و JS من المشروع
+    const preview = document.getElementById("preview");
+    document.getElementById("previewBtn").addEventListener("click", () => {
+      saveCurrent();
+      const files = db.projects[db.project];
+      const page = db.file.endsWith(".html") ? db.file : Object.keys(files).find(f => f.endsWith(".html"));
+      if (!page) { showToast("أضف ملف index.html أولاً"); return; }
+      const get = (name, tag, whole) => Object.hasOwn(files, name) ? "<" + tag + ">" + files[name] + "</" + tag + ">" : whole;
+      preview.querySelector("iframe").srcdoc = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + files[page]
+        .replace(/<link[^>]*href=["']([^"']+\.css)["'][^>]*>/gi, (m, f) => get(f, "style", m))
+        .replace(/<script[^>]*src=["']([^"']+\.js)["'][^>]*>\s*<\/script>/gi, (m, f) => get(f, "script", m));
+      preview.hidden = false;
+    });
+    document.getElementById("previewClose").addEventListener("click", () => {
+      preview.hidden = true;
+      preview.querySelector("iframe").srcdoc = "";
+    });
+
+    // رسائل الأخطاء بالعربي: أول قاعدة تطابق تستبدل الرسالة كلها
+    const AR_RULES = `[Oo]ut of memory|نفدت الذاكرة
+UTF-8|الملف فيه حروف تالفة
+Unclosed string|نص بدون علامة إغلاق "
+String literal exceeds|النص طويل جداً
+Persian digits|الأرقام الفارسية غير مدعومة
+Number literal|Integer literal|Floating-point|الرقم كبير جداً
+Identifier exceeds|الاسم طويل جداً
+Unknown character|حرف غير معروف
+field name after|ناقص اسم الحقل بعد النقطة
+nesting (exceeds|depth exceeded)|التداخل عميق جداً
+try nesting|«جرب» متداخلة أكثر من اللازم
+Expected expression|ناقص قيمة أو تعبير
+end of statement|trailing token|كلام زائد في آخر السطر
+'والا' or 'نهاية'|ناقصك «نهاية» لإغلاق «اذا»
+to close|ناقصك «نهاية» لإغلاق الكتلة
+'امسك'|«جرب» تحتاج «امسك»
+'إلى' or 'to'|ناقص «الى» في الحلقة
+after loop variable|ناقص «في» أو «من» بعد متغير الحلقة
+Expected (variable|loop variable|function|parameter) name|ناقص اسم
+assignment target|ما تقدر تعطي قيمة لهذا
+no effect|هذا السطر لا يفعل شيئاً
+Unsupported statement|هذا الأمر غير مدعوم
+already declared|المتغير معرّف من قبل
+Too many symbols|Too many local|المتغيرات أكثر من اللازم
+undefined variable|Undefined variable|متغير غير معرّف
+not indexable|هذه القيمة لا تقبل الفهرسة
+index must be|رقم العنصر لازم يكون عدداً صحيحاً
+list index|رقم العنصر خارج حدود القائمة
+'~'|bitwise|Bitwise|shift count|العمليات الثنائية تحتاج أعداداً صحيحة
+Unary '-'|NEG expects|السالب يحتاج رقماً
+Logical|logical opcode|NOT expects|العمليات المنطقية تحتاج صح أو خطأ
+incompatible types|Ordered comparison|ما تقدر تقارن نوعين مختلفين
+Operator '\\+'|الجمع يحتاج أرقاماً أو نصوصاً
+rithmetic|العملية الحسابية تحتاج أرقاماً
+Builtin expects 1|الأمر يحتاج قيمة واحدة
+String builtin|الأمر يحتاج نصاً
+Undefined function|دالة غير معرّفة
+argument count|عدد القيم المرسلة للدالة غلط
+reassign constant|ما تقدر تغيّر قيمة ثابت
+Type mismatch|نوع القيمة ما يناسب المتغير
+If condition|شرط «اذا» لازم يكون صح أو خطأ
+While condition|شرط «طالما» لازم يكون صح أو خطأ
+for-in|ITER_|iterator|«لكل» تحتاج قائمة أو قاموساً
+Range loop|حدود الحلقة لازم تكون أرقاماً
+Inconsistent return|الدالة ترجع أنواعاً مختلفة
+top level|عرّف الدوال برا أي كتلة
+Duplicate function|الدالة معرّفة مرتين
+Too many function|الدوال أكثر من اللازم
+collection memory|list memory|dictionary exceeds|البيانات أكبر من ذاكرة المحرر
+key|مشكلة في مفتاح القاموس
+JSON|json_|نص JSON غير صالح
+instruction budget|البرنامج طوّل كثير، ممكن فيه حلقة ما تنتهي
+uninitialized|متغير استخدمته قبل ما تعطيه قيمة
+division by zero|Division by zero|القسمة على صفر
+integer overflow|not finite|الناتج أكبر من المسموح
+call depth|دالة تنادي نفسها بلا نهاية
+string exceeds|النص أكبر من المسموح
+GET_INDEX|SET_INDEX|هذه العملية تحتاج قائمة
+GET_ITEM|SET_ITEM|هذه العملية تحتاج قائمة أو قاموساً
+len/طول|«طول» تحتاج قائمة أو قاموساً أو نصاً
+push|«اضف» تحتاج قائمة
+pop|«احذف» تحتاج قائمة
+convert|ما ينفع أحوله إلى رقم
+random|«عشوائي» يحتاج عدداً صحيحاً من 1 فأكثر
+sqrt of negative|ما فيه جذر لعدد سالب
+ffi_|FFI|dl_|ربط مكتبات C ما يشتغل هنا
+tcp_|أوامر الشبكة ما تشتغل بهذي القيم
+read_file|write_file|remove_file|mkdir|list_dir|exists|مشكلة في أمر الملفات، تأكد من المسار
+exec|env expects|sleep_ms|قيمة غلط في أمر النظام
+(split|contains|replace|trim|join|byte_len) expects|أمر النصوص «$1» أخذ نوعاً غلط
+(sqrt|abs|round|pow) expects|الأمر الرياضي «$1» يحتاج رقماً
+time_ms|أمر الوقت ما ياخذ قيماً
+INPUT line|سطر الإدخال طويل جداً
+output write|تعذرت طباعة النتيجة
+at most 255|at most 65535|exceeds 65535|Loop nesting|العدد أكثر من المسموح
+Empty source|ما فيه كود
+stack|opcode|HALT|RETURN|IR |frame memory|execution failed|خطأ داخلي في المحرك`.split("\n").map(r => {
+      const i = r.lastIndexOf("|");
+      return [new RegExp(r.slice(0, i)), r.slice(i + 1)];
+    });
+    function translate(msg) {
+      const both = msg.match(/ \/ (.*[\u0600-\u06FF].*)$/);
+      const held = msg.match(/'([^']+)' is reserved/);
+      if (held) return "الاسم «" + held[1] + "» محجوز، اختر اسم ثاني";
+      if (both && /[\u0600-\u06FF]/.test(both[1][0])) return both[1];
+      for (const [re, ar] of AR_RULES) {
+        const m = msg.match(re);
+        if (m) return ar.replace("$1", m[1]);
+      }
+      return msg;
+    }
+    function toArabic(text) {
+      let where = "";
+      text = text.replace(/^([^\s:]+\.shw):(\d+):\d+:\s*/, (m, f, n) => { where = `في ${f}، السطر ${n}: `; return ""; });
+      text = text.replace(/\s*\(([^\s:()]+\.shw):(\d+)\)\s*$/, (m, f, n) => { where = `في ${f}، السطر ${n}: `; return ""; });
+      return where + translate(text.replace(/^[^\s:]+\.shw:\s*/, ""));
+    }
 
     // Quick-insert symbols bar
     document.querySelectorAll(".sym-btn").forEach(btn => {
@@ -909,6 +1052,7 @@ end`
     const acFold = w => w.replace(/[أإآ]/g, "ا").toLowerCase();
 
     function acMatches() {
+      if (db && !db.file.endsWith(".shw")) return { typed: "", list: [] };
       const pos = codeInput.selectionStart;
       if (pos !== codeInput.selectionEnd) return { typed: "", list: [] };
       const before = codeInput.value.slice(0, pos);
@@ -1068,7 +1212,7 @@ end`
         outputBox.classList.add("err");
         outBadge.className = "badge err";
         outBadge.textContent = "خطأ";
-        outputBox.textContent = (outText ? outText + "\n" : "") + "خطأ: " + (locateError(errText) || "فشل التنفيذ");
+        outputBox.textContent = (outText ? outText + "\n" : "") + "خطأ: " + (toArabic(locateError(errText)) || "فشل التنفيذ");
       }
     }
 
