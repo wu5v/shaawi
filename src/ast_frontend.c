@@ -72,6 +72,7 @@ typedef struct {
     unsigned block_depth;
     Tok t;
     SwAstError *err;
+    unsigned catch_err_depth; /* داخل امسك خطأ */
 } Parser;
 
 static char *dupstr(const char *s) {
@@ -842,7 +843,8 @@ static SwAstExpr *parse_primary(Parser *p) {
     if (t.k == K_ID) {
         next_tok(p);
         if (!strcmp(t.s, "true") || !strcmp(t.s, "صح") ||
-            !strcmp(t.s, "false") || !strcmp(t.s, "خطأ") || !strcmp(t.s, "خطا")) {
+            !strcmp(t.s, "false") ||
+            (!p->catch_err_depth && (!strcmp(t.s, "خطأ") || !strcmp(t.s, "خطا")))) {
             x = expr_new(SW_AST_BOOL, t);
             if (x) x->boolean = (!strcmp(t.s, "true") || !strcmp(t.s, "صح"));
             return x;
@@ -1198,6 +1200,8 @@ static SwAstStmt *parse_statement(Parser *p) {
             }
         }
         skip_newlines(p);
+        int shadows = s->name && (!strcmp(s->name, "خطأ") || !strcmp(s->name, "خطا"));
+        if (shadows) p->catch_err_depth++;
         if (braced || p->t.k == K_LB) {
             if (!expect(p, K_LB, "Expected '{' to open catch/امسك block") ||
                 !parse_stmt_list_until(p, &s->else_items, &s->else_count, 1) ||
@@ -1215,6 +1219,7 @@ static SwAstStmt *parse_statement(Parser *p) {
             }
             next_tok(p);
         }
+        if (shadows) p->catch_err_depth--;
         p->block_depth--;
         return s;
     }
@@ -1231,7 +1236,6 @@ static SwAstStmt *parse_statement(Parser *p) {
             return NULL;
         }
         if (saw_else) {
-            skip_newlines(p);
             if (is_word2(p, "if", "اذا")) {
                 SwAstStmt *elif_stmt = parse_statement(p);
                 if (!elif_stmt || !append_stmt(&s->else_items, &s->else_count, elif_stmt)) {
@@ -1607,6 +1611,18 @@ static int ty_compatible(SwType target, SwType value) {
 }
 
 static int chk_define(Checker *c, const char *name, int is_const, SwType type, int line, int col) {
+    static const char *const reserved[] = {
+        "time", "وقت", "time_ms", "وقت_مللي", "input", "اقرا", "اقرأ",
+        "true", "false", "صح", "null", "فارغ"
+    };
+    for (size_t i = 0; i < sizeof reserved / sizeof reserved[0]; i++) {
+        if (strcmp(name, reserved[i]) == 0) {
+            char msg[200];
+            snprintf(msg, sizeof msg, "'%s' is reserved / اسم محجوز، اختر اسم ثاني", name);
+            set_error(c->err, line, col, msg);
+            return 0;
+        }
+    }
     for (size_t i = c->sym_count; i > c->sym_base; i--) {
         if (strcmp(c->syms[i - 1].name, name) == 0) {
             set_error(c->err, line, col, "Variable already declared in this scope");
