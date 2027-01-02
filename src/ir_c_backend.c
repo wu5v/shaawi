@@ -41,6 +41,21 @@ static int emit_runtime(FILE *fp, SwAstError *err) {
     return 1;
 }
 
+void (*sw_c_location)(int line, char *buf, size_t cap) = NULL;
+
+static void emit_location(FILE *fp, int line) {
+    char where[1100];
+    if (!sw_c_location || line <= 0) return;
+    sw_c_location(line, where, sizeof where);
+    fputs("    sw_loc = \"", fp);
+    for (const unsigned char *p = (const unsigned char *)where; *p; p++) {
+        if (*p == '"' || *p == '\\') fprintf(fp, "\\%c", *p);
+        else if (*p < 32 || *p == '?') fprintf(fp, "\\%03o", *p);
+        else fputc(*p, fp);
+    }
+    fputs("\";\n", fp);
+}
+
 int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *error) {
     if (!mod || !output_path || !error) return 0;
     memset(error, 0, sizeof(*error));
@@ -110,6 +125,7 @@ int sw_ir_emit_c(const SwIrModule *mod, const char *output_path, SwAstError *err
         for (size_t i = 0; i < fn->code_count; i++) {
             const SwIrInstr *ins = &fn->code[i];
             if (is_target[i]) fprintf(fp, "L_%zu:\n", i);
+            emit_location(fp, ins->line);
             switch (ins->op) {
                 case IR_CONST_INT:
                     if (ins->i64 == INT64_MIN)
