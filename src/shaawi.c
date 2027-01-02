@@ -398,9 +398,15 @@ static const char *arabic_message(const char *english) {
     return NULL;
 }
 
+static int sw_origin(int global, char *file, size_t cap, int *line);
+
 static void report(const char *path, const SwAstError *err) {
     const char *ar = arabic_message(err->message);
-    fprintf(stderr, "%s:%d:%d: %s%s%s\n", path, err->line, err->column, err->message, ar ? " / " : "", ar ? ar : "");
+    char file[1024];
+    int line = err->line;
+    if (sw_origin(err->line, file, sizeof file, &line)) path = file;
+    else line = err->line;
+    fprintf(stderr, "%s:%d:%d: %s%s%s\n", path, line, err->column, err->message, ar ? " / " : "", ar ? ar : "");
 }
 
 
@@ -613,6 +619,46 @@ static int sw_append_ns_line(SwImportCtx *ctx, const char *line, size_t len, con
     return 1;
 }
 
+/* علامة "#@ <سطر> <ملف>" تعني أن السطر التالي هو ذلك السطر من ذلك الملف */
+static char *g_source_map = NULL;
+
+static int sw_mark(SwImportCtx *ctx, const char *path, int line) {
+    char m[1100];
+    int n = snprintf(m, sizeof m, "#@ %d %s\n", line, path);
+    return n > 0 && (size_t)n < sizeof m && sw_imp_append(ctx, m, (size_t)n);
+}
+
+/* يحوّل سطراً في المصدر المدمج إلى ملفه وسطره الأصليين */
+static int sw_origin(int global, char *file, size_t cap, int *line) {
+    const char *p = g_source_map;
+    int n = 1, found = 0;
+    while (p && *p && n < global) {
+        const char *end = strchr(p, '\n');
+        int base = 0, off = 0;
+        if (strncmp(p, "#@ ", 3) == 0 && sscanf(p + 3, "%d %n", &base, &off) == 1) {
+            size_t len = end ? (size_t)(end - (p + 3 + off)) : strlen(p + 3 + off);
+            if (len >= cap) len = cap - 1u;
+            memcpy(file, p + 3 + off, len);
+            file[len] = '\0';
+            *line = base + (global - n - 1);
+            found = 1;
+        }
+        if (!end) break;
+        p = end + 1;
+        n++;
+    }
+    return found;
+}
+
+static const char *g_main_path = "";
+
+static void c_location(int global, char *buf, size_t cap) {
+    char file[1024];
+    int line = global;
+    const char *path = sw_origin(global, file, sizeof file, &line) ? file : g_main_path;
+    snprintf(buf, cap, "%s:%d", path, line);
+}
+
 static int sw_load_with_imports(SwImportCtx *ctx, const char *path, int depth, char *err, size_t err_cap) {
     if (depth > SW_IMPORT_DEPTH_LIMIT) {
         snprintf(err, err_cap, "Import depth exceeded (%d) at %s / عمق الاستيراد تجاوز الحد", SW_IMPORT_DEPTH_LIMIT, path);
@@ -646,7 +692,10 @@ static int sw_load_with_imports(SwImportCtx *ctx, const char *path, int depth, c
 
     SwNsList ns_list = {0};
     size_t pos = 0;
+    int file_line = 0;
+    if (!sw_mark(ctx, path, 1)) { free(src); free(canon); snprintf(err, err_cap, "Combined source too large"); return 0; }
     while (pos < flen) {
+        file_line++;
         size_t lstart = pos;
         while (pos < flen && src[pos] != '\n') pos++;
         size_t lend = pos;
@@ -749,6 +798,11 @@ static int sw_load_with_imports(SwImportCtx *ctx, const char *path, int depth, c
                         return 0;
                     }
                 }
+                if (!sw_mark(ctx, path, file_line + 1)) {
+                    sw_nslist_free(&ns_list); free(src); free(canon);
+                    snprintf(err, err_cap, "Combined source too large");
+                    return 0;
+                }
                 continue;
             }
         }
@@ -773,6 +827,9 @@ static char *read_file_expanded(const char *path, char *err, size_t err_cap) {
     char *out = ctx.buf ? ctx.buf : (char *)calloc(1u, 1u);
     ctx.buf = NULL;
     sw_imp_free(&ctx);
+    free(g_source_map);
+    g_source_map = (char *)malloc(strlen(out) + 1u);
+    if (g_source_map) strcpy(g_source_map, out);
     return out;
 }
 
@@ -832,6 +889,8 @@ static int compile_c_v2(const char *input_path, const char *output_path) {
         free(source);
         return 1;
     }
+    g_main_path = input_path;
+    sw_c_location = c_location;
     if (!sw_ir_emit_c(&mod, output_path, &err)) {
         report(input_path, &err);
         sw_ir_module_free(&mod);
@@ -938,7 +997,17 @@ static int run_source_direct(const char *input_path, unsigned long long step_lim
     char vm_err[512] = {0};
     int rc = shaawi_vm_run_with_limit(swb, swb_len, step_limit, stdout, vm_err, sizeof(vm_err));
     free(swb);
-    if (rc != 0) fprintf(stderr, "%s: %s\n", input_path, vm_err[0] ? vm_err : "execution failed");
+    if (rc != 0) {
+        char *at = strstr(vm_err, "(line ");
+        char file[1024];
+        int line = 0;
+        if (at && sw_origin(atoi(at + 6), file, sizeof file, &line)) {
+            *at = '\0';
+            fprintf(stderr, "%s:%d: %s\n", file, line, vm_err);
+        } else {
+            fprintf(stderr, "%s: %s\n", input_path, vm_err[0] ? vm_err : "execution failed");
+        }
+    }
     return rc;
 }
 
