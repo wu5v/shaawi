@@ -720,13 +720,76 @@ end`
     codeInput.addEventListener("input", saveCurrent);
 
     // يدمج الملفات المستوردة قبل التشغيل، كل ملف مرة وحدة
-    function expandImports(name, seen) {
+    let lineMap = [];
+    function expandImports(name, seen, map = (lineMap = [])) {
       const files = db.projects[db.project];
       if (!Object.hasOwn(files, name)) throw new Error("الملف غير موجود: " + name);
       seen.add(name);
-      return files[name].replace(/^[ \t]*(?:استورد|import)[ \t]+"([^"\n]+)"[ \t\r]*$/gm,
-        (line, dep) => seen.has(dep) ? "" : expandImports(dep, seen));
+      const out = [];
+      files[name].split("\n").forEach((line, i) => {
+        const m = line.match(/^[ \t]*(?:استورد|import)[ \t]+"([^"]+)"[ \t\r]*$/);
+        if (!m) { map.push([name, i + 1]); out.push(line); }
+        else if (!seen.has(m[1])) out.push(expandImports(m[1], seen, map));
+        else { map.push([name, i + 1]); out.push(""); }
+      });
+      return out.join("\n");
     }
+    // يحول أرقام أسطر المصدر المدمج إلى "الملف:السطر"
+    function locateError(text) {
+      const at = n => lineMap[n - 1] ? lineMap[n - 1].join(":") : n;
+      return text
+        .replace(/\(line (\d+)\)/g, (m, n) => "(" + at(+n) + ")")
+        .replace(/^(\d+):(\d+):/, (m, n, c) => at(+n) + ":" + c + ":");
+    }
+
+    // ترتيب المسافات تلقائياً مثل VS Code
+    const OPEN_WORDS = /^(دالة|func|function|اذا|إذا|if|طالما|while|لكل|for|كرر|repeat|جرب|try|سجل|struct)(?=\s|$)/;
+    const MID_WORDS = /^(والا|وإلا|else|امسك|catch)(?=\s|$|\{)/;
+    const END_WORDS = /^(نهاية|end|\})(?=\s|$)/;
+    const bare = l => l.replace(/"(\\.|[^"\\])*"/g, '""').replace(/(#|\/\/).*/, "").trim();
+    // عمق الكتل بعد هذه الأسطر
+    function depthAfter(lines) {
+      let d = 0;
+      for (const line of lines) {
+        const t = bare(line);
+        if (END_WORDS.test(t)) d = Math.max(0, d - 1);
+        else if (!MID_WORDS.test(t) && (OPEN_WORDS.test(t) || t.endsWith("{"))) {
+          if (!/(^|\s)(نهاية|end)$/.test(t)) d++;
+        }
+      }
+      return d;
+    }
+    const indentFor = (before, line) => {
+      const t = bare(line);
+      return "    ".repeat(Math.max(0, depthAfter(before) - (END_WORDS.test(t) || MID_WORDS.test(t) ? 1 : 0)));
+    };
+    // يعيد ضبط مسافة السطر الذي فيه المؤشر
+    function realignLine() {
+      const pos = codeInput.selectionStart, v = codeInput.value;
+      const start = v.lastIndexOf("\n", pos - 1) + 1;
+      const head = v.slice(start, pos), old = head.match(/^[ \t]*/)[0];
+      const word = head.slice(old.length);
+      if (!END_WORDS.test(word) && !MID_WORDS.test(word)) return;
+      const want = indentFor(v.slice(0, start).split("\n").slice(0, -1), word);
+      if (want === old) return;
+      codeInput.setRangeText(want, start, start + old.length, "preserve");
+    }
+    codeInput.addEventListener("beforeinput", e => {
+      if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
+      e.preventDefault();
+      if (codeInput.selectionStart === codeInput.selectionEnd) realignLine();
+      const before = codeInput.value.slice(0, codeInput.selectionStart).split("\n");
+      const pad = "    ".repeat(depthAfter(before));
+      codeInput.setRangeText("\n" + pad, codeInput.selectionStart, codeInput.selectionEnd, "end");
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    codeInput.addEventListener("input", e => {
+      if (e.inputType === "insertText" && codeInput.selectionStart === codeInput.selectionEnd) {
+        const before = codeInput.value;
+        realignLine();
+        if (codeInput.value !== before) codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
 
     // Quick-insert symbols bar
     document.querySelectorAll(".sym-btn").forEach(btn => {
@@ -1005,7 +1068,7 @@ end`
         outputBox.classList.add("err");
         outBadge.className = "badge err";
         outBadge.textContent = "خطأ";
-        outputBox.textContent = (outText ? outText + "\n" : "") + "خطأ: " + (errText || "فشل التنفيذ");
+        outputBox.textContent = (outText ? outText + "\n" : "") + "خطأ: " + (locateError(errText) || "فشل التنفيذ");
       }
     }
 
