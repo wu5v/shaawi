@@ -35,7 +35,11 @@ static void *sw_vm_dl_handles[SW_DL_CAP];
 #define VM_STACK_LIMIT 4096u
 #define VM_STEP_LIMIT 2000000u
 #define VM_FILE_LIMIT (16u * 1024u * 1024u)
-#define VM_ARENA_LIMIT (4u * 1024u * 1024u)
+#define VM_ARENA_LIMIT (32u * 1024u * 1024u)
+/* أول تنظيف عند هذا الحجم؛ يمكن تصغيره في الاختبارات */
+#ifndef VM_GC_MIN
+#define VM_GC_MIN (1024u * 1024u)
+#endif
 #define VM_CALL_DEPTH_LIMIT 400u
 #define VM_FRAME_MEMORY_LIMIT (8u * 1024u * 1024u)
 
@@ -97,8 +101,8 @@ struct Value {
 struct Iterator { size_t length, index; Value *items; };
 typedef struct { const unsigned char *key; size_t key_length; Value value; } DictEntry;
 struct Dict { size_t length, capacity; DictEntry *entries; };
-typedef struct ArenaNode { void *ptr; struct ArenaNode *next; } ArenaNode;
-typedef struct { ArenaNode *head; size_t bytes; } Arena;
+typedef struct { unsigned char *ptr; size_t size; int marked; } ArenaNode;
+typedef struct { ArenaNode *nodes; size_t count, room, bytes, next_gc; } Arena;
 
 static void set_error(char *dst, size_t cap, const char *fmt, ...) {
     if (!dst || cap == 0 || dst[0]) return;
@@ -288,7 +292,7 @@ static int verify_code(const Image *im, char *err, size_t cap) {
     free(boundary); return 1;
 }
 
-static void arena_free(Arena *a) { while (a->head) { ArenaNode *n = a->head; a->head = n->next; free(n->ptr); free(n); } }
+static void arena_free(Arena *a) { for (size_t i = 0; i < a->count; i++) free(a->nodes[i].ptr); free(a->nodes); memset(a, 0, sizeof(*a)); }
 static Value value_uninit(void) { Value v; memset(&v, 0, sizeof(v)); v.type = V_UNINIT; return v; }
 static Value constant_value(const Constant *c) {
     Value v = value_uninit();
@@ -306,9 +310,16 @@ static int is_number(Value v) { return v.type == V_NUMBER; }
 static void *arena_alloc(Arena *a, size_t n, char *err, size_t cap) {
     size_t payload=n?n:1;
     if (payload > VM_ARENA_LIMIT-sizeof(ArenaNode) || a->bytes > VM_ARENA_LIMIT-payload-sizeof(ArenaNode)) { set_error(err, cap, "VM: collection memory limit exceeded"); return NULL; }
-    void *p = calloc(n ? n : 1, 1); ArenaNode *node = (ArenaNode *)malloc(sizeof(*node));
-    if (!p || !node) { free(p); free(node); set_error(err, cap, "VM: out of memory allocating collection"); return NULL; }
-    node->ptr=p; node->next=a->head; a->head=node; a->bytes+=payload+sizeof(*node); return p;
+    if (a->count == a->room) {
+        size_t room = a->room ? a->room * 2u : 256u;
+        ArenaNode *nodes = (ArenaNode *)realloc(a->nodes, room * sizeof(*nodes));
+        if (!nodes) { set_error(err, cap, "VM: out of memory allocating collection"); return NULL; }
+        a->nodes = nodes; a->room = room;
+    }
+    unsigned char *p = (unsigned char *)calloc(payload, 1);
+    if (!p) { set_error(err, cap, "VM: out of memory allocating collection"); return NULL; }
+    a->nodes[a->count].ptr = p; a->nodes[a->count].size = payload; a->nodes[a->count].marked = 0;
+    a->count++; a->bytes += payload + sizeof(ArenaNode); return p;
 }
 static void print_value_depth(FILE *out, Value v, unsigned depth) {
     switch (v.type) {
@@ -665,6 +676,79 @@ static uint32_t sw_lookup_line(const Image *im, uint32_t code_off) {
     return best;
 }
 
+/* ---- منظف الذاكرة (mark and sweep) ---- */
+static int gc_compare(const void *x, const void *y) {
+    uintptr_t a = (uintptr_t)((const ArenaNode *)x)->ptr, b = (uintptr_t)((const ArenaNode *)y)->ptr;
+    return a < b ? -1 : a > b;
+}
+/* يعلّم الكتلة التي تحوي المؤشر؛ يرجع 1 إذا عُلّمت الآن لأول مرة */
+static int gc_mark(Arena *a, const void *ptr) {
+    uintptr_t p = (uintptr_t)ptr;
+    size_t lo = 0, hi = a->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if ((uintptr_t)a->nodes[mid].ptr <= p) lo = mid + 1u; else hi = mid;
+    }
+    if (!lo) return 0;
+    ArenaNode *n = &a->nodes[lo - 1u];
+    if (p >= (uintptr_t)n->ptr + n->size || n->marked) return 0;
+    n->marked = 1;
+    return 1;
+}
+typedef struct { Value *items; size_t count, room; int failed; } GcWork;
+static void gc_push(GcWork *w, Value v) {
+    if (v.type != V_STRING && v.type != V_LIST && v.type != V_DICT && v.type != V_ITER) return;
+    if (w->count == w->room) {
+        size_t room = w->room ? w->room * 2u : 256u;
+        Value *items = (Value *)realloc(w->items, room * sizeof(*items));
+        if (!items) { w->failed = 1; return; }
+        w->items = items; w->room = room;
+    }
+    w->items[w->count++] = v;
+}
+static void gc_collect(Arena *a, const Image *im, const Value *stack, size_t sp, const CallFrame *frames, size_t depth) {
+    if (!a->count) return;
+    GcWork w = {0};
+    qsort(a->nodes, a->count, sizeof(*a->nodes), gc_compare);
+    for (size_t i = 0; i < sp; i++) gc_push(&w, stack[i]);
+    for (size_t f = 0; f < depth; f++)
+        for (size_t i = 0; i < im->functions[frames[f].function_id].locals; i++) gc_push(&w, frames[f].locals[i]);
+    while (w.count && !w.failed) {
+        Value v = w.items[--w.count];
+        if (v.type == V_STRING) {
+            (void)gc_mark(a, v.as.string.p);
+        } else if (v.type == V_LIST && v.as.list && gc_mark(a, v.as.list)) {
+            (void)gc_mark(a, v.as.list->items);
+            for (size_t i = 0; i < v.as.list->length; i++) gc_push(&w, v.as.list->items[i]);
+        } else if (v.type == V_DICT && v.as.dict && gc_mark(a, v.as.dict)) {
+            (void)gc_mark(a, v.as.dict->entries);
+            for (size_t i = 0; i < v.as.dict->length; i++) {
+                (void)gc_mark(a, v.as.dict->entries[i].key);
+                gc_push(&w, v.as.dict->entries[i].value);
+            }
+        } else if (v.type == V_ITER && v.as.iterator && gc_mark(a, v.as.iterator)) {
+            (void)gc_mark(a, v.as.iterator->items);
+            for (size_t i = 0; i < v.as.iterator->length; i++) gc_push(&w, v.as.iterator->items[i]);
+        }
+    }
+    /* إذا نفدت الذاكرة أثناء التعليم لا نحذف شيئاً */
+    size_t kept = 0;
+    for (size_t i = 0; i < a->count; i++) {
+        if (a->nodes[i].marked || w.failed) {
+            a->nodes[i].marked = 0;
+            a->nodes[kept++] = a->nodes[i];
+        } else {
+            a->bytes -= a->nodes[i].size + sizeof(ArenaNode);
+            free(a->nodes[i].ptr);
+        }
+    }
+    a->count = kept;
+    free(w.items);
+    a->next_gc = a->bytes * 2u;
+    if (a->next_gc < VM_GC_MIN) a->next_gc = VM_GC_MIN;
+    if (a->next_gc > VM_ARENA_LIMIT / 4u * 3u) a->next_gc = VM_ARENA_LIMIT / 4u * 3u;
+}
+
 static int execute(const Image *im, uint64_t step_limit, FILE *out, char *err, size_t cap) {
     Value *stack = (Value *)calloc(VM_STACK_LIMIT, sizeof(*stack));
     CallFrame *frames=(CallFrame*)calloc(VM_CALL_DEPTH_LIMIT,sizeof(*frames));
@@ -684,6 +768,11 @@ vm_dispatch:
         uint64_t active_end=(uint64_t)active->start+active->length;
         if (pc<active->start||(uint64_t)pc>=active_end) { set_error(err,cap,"VM: function execution reached the end without RETURN or HALT"); goto done; }
         if (++steps > (step_limit ? step_limit : VM_STEP_LIMIT)) { set_error(err, cap, "VM: instruction budget (%" PRIu64 ") exceeded — use --max-steps <N> to raise it", (uint64_t)(step_limit ? step_limit : VM_STEP_LIMIT)); goto done; }
+        /* نقطة آمنة: كل القيم الحية الآن في المكدس أو المتغيرات المحلية */
+#ifdef VM_GC_STRESS
+        gc_collect(&arena, im, stack, sp, frames, depth);
+#endif
+        if (arena.bytes > (arena.next_gc ? arena.next_gc : VM_GC_MIN)) gc_collect(&arena, im, stack, sp, frames, depth);
         uint32_t at = pc; last_at = at; unsigned op = im->code[pc++]; Value a, b, v; uint16_t slot; uint32_t id; locals=frames[depth-1].locals;
         switch (op) {
             case OP_CONST:
